@@ -132,6 +132,8 @@ CREATE TABLE IF NOT EXISTS sites (
 	type TEXT NOT NULL DEFAULT 'proxy',
 	domain TEXT NOT NULL,
 	aliases_json TEXT NOT NULL DEFAULT '[]',
+	path_prefix TEXT NOT NULL DEFAULT '/',
+	strip_prefix INTEGER NOT NULL DEFAULT 0,
 	app_name TEXT NOT NULL DEFAULT '',
 	upstream TEXT NOT NULL DEFAULT '',
 	health_path TEXT NOT NULL DEFAULT '',
@@ -159,5 +161,7 @@ CREATE INDEX IF NOT EXISTS idx_sites_app_name ON sites(app_name);
 	}
 	// Idempotent column migrations for existing databases
 	_, _ = s.db.Exec(`ALTER TABLE apps ADD COLUMN pull_policy TEXT NOT NULL DEFAULT 'if-not-present'`)
+	_, _ = s.db.Exec(`ALTER TABLE sites ADD COLUMN path_prefix TEXT NOT NULL DEFAULT '/'`)
+	_, _ = s.db.Exec(`ALTER TABLE sites ADD COLUMN strip_prefix INTEGER NOT NULL DEFAULT 0`)
 	return nil
 }

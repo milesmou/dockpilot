@@ -22,6 +22,7 @@ import (
 var (
 	headerNameRe = regexp.MustCompile(`^[A-Za-z0-9-]+$`)
 	upstreamRe   = regexp.MustCompile(`^[a-zA-Z0-9._:/-]+$`)
+	pathPrefixRe = regexp.MustCompile(`^/([a-zA-Z0-9._~/-]*[a-zA-Z0-9._~-])?$`)
 )
 
 type CreateSiteInput struct {
@@ -30,6 +31,8 @@ type CreateSiteInput struct {
 	Type          store.SiteType    `json:"type"` // proxy | static | redirect
 	Domain        string            `json:"domain"`
 	Aliases       []string          `json:"aliases,omitempty"`
+	PathPrefix    string            `json:"path_prefix,omitempty"`  // default "/"
+	StripPrefix   bool              `json:"strip_prefix,omitempty"` // strip path_prefix before proxying/serving
 	AppName       string            `json:"app_name,omitempty"`
 	Upstream      string            `json:"upstream,omitempty"`
 	HealthPath    string            `json:"health_path,omitempty"`
@@ -53,6 +56,8 @@ type UpdateSiteInput struct {
 	Type          *store.SiteType   `json:"type,omitempty"`
 	Domain        *string           `json:"domain,omitempty"`
 	Aliases       *[]string         `json:"aliases,omitempty"`
+	PathPrefix    *string           `json:"path_prefix,omitempty"`
+	StripPrefix   *bool             `json:"strip_prefix,omitempty"`
 	AppName       *string           `json:"app_name,omitempty"`
 	Upstream      *string           `json:"upstream,omitempty"`
 	HealthPath    *string           `json:"health_path,omitempty"`
@@ -92,16 +97,23 @@ func (o *Orchestrator) ListSites(ctx context.Context) ([]map[string]any, error) 
 	if err != nil {
 		return nil, err
 	}
+	byHost := groupEnabledByHost(sites)
 	out := make([]map[string]any, 0, len(sites))
 	for _, s := range sites {
 		var tlsSt TLSCertStatus
 		if s.Enabled && s.AutoHTTPS && s.Domain != "" {
 			tlsSt = CheckTLSCert(ctx, s.Domain, o.rt.Mode())
 		}
+		hostGroup := byHost[strings.ToLower(s.Domain)]
+		rendered := o.caddy.RenderManagedSite(&s)
+		if len(hostGroup) > 0 {
+			rendered = o.caddy.RenderHostBlock(s.Domain, hostGroup)
+		}
 		out = append(out, map[string]any{
-			"site":         s.MaskedCopy(),
-			"tls":          tlsSt,
-			"caddy_config": o.caddy.RenderManagedSite(&s),
+			"site":                s.MaskedCopy(),
+			"tls":                 tlsSt,
+			"caddy_config":        rendered,
+			"shared_domain_count": len(hostGroup),
 		})
 	}
 	return out, nil
@@ -120,9 +132,15 @@ func (o *Orchestrator) GetSiteDetail(ctx context.Context, name string) (*SiteDet
 	if site.Type == store.SiteTypeStatic {
 		staticFiles = o.listStaticFiles(site.RootDir)
 	}
+	rendered := o.caddy.RenderManagedSite(site)
+	if allSites, err := o.store.ListSites(); err == nil {
+		if group := groupEnabledByHost(allSites)[strings.ToLower(site.Domain)]; len(group) > 0 {
+			rendered = o.caddy.RenderHostBlock(site.Domain, group)
+		}
+	}
 	return &SiteDetail{
 		Site:         site.MaskedCopy(),
-		CaddyConf:    o.caddy.RenderManagedSite(site),
+		CaddyConf:    rendered,
 		TLS:          tlsSt,
 		RecentErrors: o.caddy.ReadRecentErrors(site.Domain, 15),
 		StaticFiles:  staticFiles,
@@ -163,6 +181,10 @@ func (o *Orchestrator) CreateSite(ctx context.Context, actor Actor, in CreateSit
 	if err != nil {
 		return nil, err
 	}
+	pathPrefix, err := validatePathPrefix(in.PathPrefix)
+	if err != nil {
+		return nil, err
+	}
 	if err := validateHeaders(in.CustomHeaders); err != nil {
 		return nil, err
 	}
@@ -174,6 +196,8 @@ func (o *Orchestrator) CreateSite(ctx context.Context, actor Actor, in CreateSit
 		Type:          in.Type,
 		Domain:        domain,
 		Aliases:       aliases,
+		PathPrefix:    pathPrefix,
+		StripPrefix:   in.StripPrefix,
 		AppName:       strings.TrimSpace(in.AppName),
 		Upstream:      strings.TrimSpace(in.Upstream),
 		HealthPath:    strings.TrimSpace(in.HealthPath),
@@ -226,10 +250,16 @@ func (o *Orchestrator) CreateSite(ctx context.Context, actor Actor, in CreateSit
 		return nil, fmt.Errorf("persist site: %w", err)
 	}
 
-	if err := o.caddy.SyncManagedSite(ctx, site); err != nil {
+	if err := o.syncAllCaddySites(ctx); err != nil {
 		_ = o.store.DeleteSite(site.ID)
-		o.audit(actor, "create_site", site.Name, "L1", map[string]any{"domain": site.Domain}, "error", err.Error(), time.Since(start))
+		o.audit(actor, "create_site", site.Name, "L1", map[string]any{"domain": site.Domain, "path_prefix": site.PathPrefix}, "error", err.Error(), time.Since(start))
 		return nil, fmt.Errorf("sync caddy site failed: %w", err)
+	}
+
+	allSites, _ := o.store.ListSites()
+	mergedConf := o.caddy.RenderHostBlock(site.Domain, groupEnabledByHost(allSites)[strings.ToLower(site.Domain)])
+	if mergedConf == "" {
+		mergedConf = caddyPreview
 	}
 
 	var tlsSt TLSCertStatus
@@ -237,12 +267,12 @@ func (o *Orchestrator) CreateSite(ctx context.Context, actor Actor, in CreateSit
 		tlsSt = CheckTLSCert(ctx, site.Domain, o.rt.Mode())
 	}
 
-	o.audit(actor, "create_site", site.Name, "L1", map[string]any{"type": site.Type, "domain": site.Domain, "app_name": site.AppName}, "ok", "created", time.Since(start))
+	o.audit(actor, "create_site", site.Name, "L1", map[string]any{"type": site.Type, "domain": site.Domain, "path_prefix": site.PathPrefix, "app_name": site.AppName}, "ok", "created", time.Since(start))
 	return &SiteResult{
 		Site:      site.MaskedCopy(),
-		CaddyConf: caddyPreview,
+		CaddyConf: mergedConf,
 		TLS:       tlsSt,
-		Message:   fmt.Sprintf("Site %s (%s) created on %s", site.Name, site.Type, site.Domain),
+		Message:   fmt.Sprintf("Site %s (%s) created on %s%s", site.Name, site.Type, site.Domain, site.PathPrefix),
 	}, nil
 }
 
@@ -273,6 +303,16 @@ func (o *Orchestrator) UpdateSite(ctx context.Context, actor Actor, name string,
 			return nil, err
 		}
 		site.Aliases = al
+	}
+	if in.PathPrefix != nil {
+		pp, err := validatePathPrefix(*in.PathPrefix)
+		if err != nil {
+			return nil, err
+		}
+		site.PathPrefix = pp
+	}
+	if in.StripPrefix != nil {
+		site.StripPrefix = *in.StripPrefix
 	}
 	if in.AppName != nil {
 		site.AppName = strings.TrimSpace(*in.AppName)
@@ -347,13 +387,13 @@ func (o *Orchestrator) UpdateSite(ctx context.Context, actor Actor, name string,
 		}
 	}
 
-	if err := o.caddy.SyncManagedSite(ctx, site); err != nil {
-		o.audit(actor, "update_site", site.Name, "L1", map[string]any{"domain": site.Domain}, "error", err.Error(), time.Since(start))
-		return nil, fmt.Errorf("sync caddy site failed: %w", err)
-	}
 	if err := o.store.UpdateSite(site); err != nil {
-		_ = o.caddy.SyncManagedSite(ctx, &prev)
 		return nil, err
+	}
+	if err := o.syncAllCaddySites(ctx); err != nil {
+		_ = o.store.UpdateSite(&prev)
+		o.audit(actor, "update_site", site.Name, "L1", map[string]any{"domain": site.Domain, "path_prefix": site.PathPrefix}, "error", err.Error(), time.Since(start))
+		return nil, fmt.Errorf("sync caddy site failed: %w", err)
 	}
 
 	// Keep linked app's primary domain in sync if this is the app's primary site
@@ -364,14 +404,20 @@ func (o *Orchestrator) UpdateSite(ctx context.Context, actor Actor, name string,
 		}
 	}
 
+	allSites, _ := o.store.ListSites()
+	mergedConf := o.caddy.RenderHostBlock(site.Domain, groupEnabledByHost(allSites)[strings.ToLower(site.Domain)])
+	if mergedConf == "" {
+		mergedConf = o.caddy.RenderManagedSite(site)
+	}
+
 	var tlsSt TLSCertStatus
 	if site.Enabled && site.AutoHTTPS {
 		tlsSt = CheckTLSCert(ctx, site.Domain, o.rt.Mode())
 	}
-	o.audit(actor, "update_site", site.Name, "L1", map[string]any{"domain": site.Domain, "enabled": site.Enabled}, "ok", "updated", time.Since(start))
+	o.audit(actor, "update_site", site.Name, "L1", map[string]any{"domain": site.Domain, "path_prefix": site.PathPrefix, "enabled": site.Enabled}, "ok", "updated", time.Since(start))
 	return &SiteResult{
 		Site:      site.MaskedCopy(),
-		CaddyConf: o.caddy.RenderManagedSite(site),
+		CaddyConf: mergedConf,
 		TLS:       tlsSt,
 		Message:   fmt.Sprintf("Site %s updated and Caddy reloaded", site.Name),
 	}, nil
@@ -416,7 +462,6 @@ func (o *Orchestrator) RequestDeleteSite(ctx context.Context, actor Actor, siteN
 }
 
 func (o *Orchestrator) executeDeleteSite(ctx context.Context, site *store.Site) error {
-	_ = o.caddy.RemoveSite(ctx, site.Name)
 	if site.Type == store.SiteTypeStatic && site.RootDir != "" {
 		src := filepath.Join(o.cfg.StaticDir(), site.RootDir)
 		if _, err := os.Stat(src); err == nil {
@@ -425,7 +470,10 @@ func (o *Orchestrator) executeDeleteSite(ctx context.Context, site *store.Site) 
 			_ = os.Rename(src, dst)
 		}
 	}
-	return o.store.DeleteSite(site.ID)
+	if err := o.store.DeleteSite(site.ID); err != nil {
+		return err
+	}
+	return o.syncAllCaddySites(ctx)
 }
 
 // UploadStaticZip safely extracts a zip bundle into a static site's document root (with Zip-Slip protection).
@@ -524,7 +572,7 @@ func (o *Orchestrator) UploadStaticZip(ctx context.Context, actor Actor, siteNam
 }
 
 // syncAppPrimarySite keeps an app's auto-linked primary proxy site in sync with the apps table.
-func (o *Orchestrator) syncAppPrimarySite(ctx context.Context, app *store.App) error {
+func (o *Orchestrator) syncAppPrimarySite(ctx context.Context, app *store.App, pathPrefix string, stripPrefix bool) error {
 	if strings.TrimSpace(app.Domain) == "" {
 		return nil
 	}
@@ -536,22 +584,37 @@ func (o *Orchestrator) syncAppPrimarySite(ctx context.Context, app *store.App) e
 
 	existing, err := o.store.GetSiteByName(app.Name)
 	if err == nil && existing != nil {
+		prev := *existing
 		existing.Domain = app.Domain
 		existing.AppName = app.Name
 		existing.Upstream = upstream
 		existing.HealthPath = app.HealthPath
-		if err := o.caddy.SyncManagedSite(ctx, existing); err != nil {
+		if pathPrefix != "" {
+			existing.PathPrefix = store.NormalizePathPrefix(pathPrefix)
+			existing.StripPrefix = stripPrefix
+		}
+		if err := o.checkDomainConflict(existing); err != nil {
 			return err
 		}
-		return o.store.UpdateSite(existing)
+		if err := o.store.UpdateSite(existing); err != nil {
+			return err
+		}
+		if err := o.syncAllCaddySites(ctx); err != nil {
+			_ = o.store.UpdateSite(&prev)
+			return err
+		}
+		return nil
 	}
 
+	pp := store.NormalizePathPrefix(pathPrefix)
 	site := &store.Site{
 		ID:          newID("site"),
 		Name:        app.Name,
 		Description: "Auto-linked site for Docker app " + app.Name,
 		Type:        store.SiteTypeProxy,
 		Domain:      app.Domain,
+		PathPrefix:  pp,
+		StripPrefix: stripPrefix,
 		AppName:     app.Name,
 		Upstream:    upstream,
 		HealthPath:  app.HealthPath,
@@ -559,10 +622,41 @@ func (o *Orchestrator) syncAppPrimarySite(ctx context.Context, app *store.App) e
 		EnableGzip:  true,
 		Enabled:     true,
 	}
-	if err := o.caddy.SyncManagedSite(ctx, site); err != nil {
+	if err := o.checkDomainConflict(site); err != nil {
 		return err
 	}
-	return o.store.CreateSite(site)
+	if err := o.store.CreateSite(site); err != nil {
+		return err
+	}
+	if err := o.syncAllCaddySites(ctx); err != nil {
+		_ = o.store.DeleteSite(site.ID)
+		return err
+	}
+	return nil
+}
+
+func (o *Orchestrator) syncAllCaddySites(ctx context.Context) error {
+	allSites, err := o.store.ListSites()
+	if err != nil {
+		return err
+	}
+	return o.caddy.SyncAllSites(ctx, allSites)
+}
+
+func groupEnabledByHost(sites []store.Site) map[string][]store.Site {
+	byHost := make(map[string][]store.Site)
+	for _, s := range sites {
+		if !s.Enabled {
+			continue
+		}
+		for _, h := range s.AllDomains() {
+			k := strings.ToLower(strings.TrimSpace(h))
+			if k != "" {
+				byHost[k] = append(byHost[k], s)
+			}
+		}
+	}
+	return byHost
 }
 
 func (o *Orchestrator) resolveAndValidateSiteTarget(site *store.Site) error {
@@ -611,21 +705,31 @@ func (o *Orchestrator) checkDomainConflict(candidate *store.Site) error {
 	if err != nil {
 		return nil
 	}
+	candPath := store.NormalizePathPrefix(candidate.PathPrefix)
 	wanted := make(map[string]bool)
 	for _, d := range candidate.AllDomains() {
-		wanted[strings.ToLower(d)] = true
+		wanted[strings.ToLower(d)+"|"+candPath] = true
 	}
 	for _, s := range sites {
 		if s.ID == candidate.ID || !s.Enabled {
 			continue
 		}
+		sp := store.NormalizePathPrefix(s.PathPrefix)
 		for _, d := range s.AllDomains() {
-			if wanted[strings.ToLower(d)] {
-				return fmt.Errorf("domain %q is already bound to site %q", d, s.Name)
+			if wanted[strings.ToLower(d)+"|"+sp] {
+				return fmt.Errorf("domain %q with path_prefix %q is already bound to site %q", d, sp, s.Name)
 			}
 		}
 	}
 	return nil
+}
+
+func validatePathPrefix(raw string) (string, error) {
+	p := store.NormalizePathPrefix(raw)
+	if strings.Contains(p, "..") || !pathPrefixRe.MatchString(p) {
+		return "", fmt.Errorf("invalid path_prefix %q: must start with / and contain only URL path characters", raw)
+	}
+	return p, nil
 }
 
 func (o *Orchestrator) ensureStaticStarter(site *store.Site) error {

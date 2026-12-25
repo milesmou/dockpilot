@@ -18,15 +18,48 @@ import (
 )
 
 type DockerRuntime struct {
-	client  *DockerClient
-	network string
+	client         *DockerClient
+	network        string
+	mirrorProvider MirrorConfigProvider
 }
 
 func NewDockerRuntime(dockerHost, network string) *DockerRuntime {
 	return &DockerRuntime{
-		client:  NewDockerClient(dockerHost),
-		network: network,
+		client:         NewDockerClient(dockerHost),
+		network:        network,
+		mirrorProvider: DefaultChinaMirrors,
 	}
+}
+
+func (r *DockerRuntime) SetMirrorProvider(p MirrorConfigProvider) {
+	if p != nil {
+		r.mirrorProvider = p
+	}
+}
+
+func (r *DockerRuntime) pullWithMirrors(ctx context.Context, image string) error {
+	mCfg := DefaultChinaMirrors()
+	if r.mirrorProvider != nil {
+		mCfg = r.mirrorProvider()
+	}
+	candidates := BuildPullCandidates(image, mCfg)
+	var errs []string
+	for _, cand := range candidates {
+		if err := r.client.PullImage(ctx, cand); err != nil {
+			errs = append(errs, fmt.Sprintf("%s: %v", cand, err))
+			continue
+		}
+		if cand != image {
+			if err := r.client.TagImage(ctx, cand, image); err != nil {
+				errs = append(errs, fmt.Sprintf("retag %s -> %s: %v", cand, image, err))
+				continue
+			}
+			// Remove temporary mirror tag alias while keeping the image layers under original tag
+			_ = r.client.RemoveImage(ctx, cand, false)
+		}
+		return nil
+	}
+	return fmt.Errorf("pull image %q failed across all sources (%s)", image, strings.Join(errs, "; "))
 }
 
 func (r *DockerRuntime) Mode() string { return "docker" }
@@ -54,7 +87,7 @@ func (r *DockerRuntime) DeployImage(ctx context.Context, app *store.App) error {
 	policy := store.NormalizePullPolicy(app.PullPolicy)
 	switch policy {
 	case store.PullAlways:
-		if err := r.client.PullImage(ctx, app.Image); err != nil {
+		if err := r.pullWithMirrors(ctx, app.Image); err != nil {
 			return err
 		}
 	case store.PullNever:
@@ -71,7 +104,7 @@ func (r *DockerRuntime) DeployImage(ctx context.Context, app *store.App) error {
 			return err
 		}
 		if !exists {
-			if err := r.client.PullImage(ctx, app.Image); err != nil {
+			if err := r.pullWithMirrors(ctx, app.Image); err != nil {
 				return err
 			}
 		}
@@ -133,18 +166,54 @@ func (r *DockerRuntime) DeployCompose(ctx context.Context, app *store.App, appDi
 	if out, err := runCompose(ctx, appDir, composeProjectName(app.Name), composePath, overridePath, "config", "-q"); err != nil {
 		return fmt.Errorf("compose config invalid: %w (%s)", err, out)
 	}
+	// Pre-pull compose service images via China mirrors when pull_policy allows remote pulls
+	policy := store.NormalizePullPolicy(app.PullPolicy)
+	if policy != store.PullNever {
+		for _, img := range extractComposeImages(app.ComposeYAML) {
+			if policy == store.PullIfNotPresent {
+				if exists, err := r.client.ImageExists(ctx, img); err == nil && exists {
+					continue
+				}
+			}
+			// Best-effort accelerated pull; compose up remains fallback if compose uses env interpolation
+			_ = r.pullWithMirrors(ctx, img)
+		}
+	}
+
 	// Pull & start according to pull_policy
 	composePull := "missing"
-	switch store.NormalizePullPolicy(app.PullPolicy) {
+	switch policy {
 	case store.PullNever:
 		composePull = "never"
 	case store.PullAlways:
-		composePull = "always"
+		composePull = "missing" // Already pre-pulled via China mirrors above
 	}
 	if out, err := runCompose(ctx, appDir, composeProjectName(app.Name), composePath, overridePath, "up", "-d", "--remove-orphans", "--pull", composePull); err != nil {
 		return fmt.Errorf("compose up failed: %w (%s)", err, out)
 	}
 	return nil
+}
+
+func extractComposeImages(composeYAML string) []string {
+	var parsed struct {
+		Services map[string]struct {
+			Image string `yaml:"image"`
+		} `yaml:"services"`
+	}
+	if err := yaml.Unmarshal([]byte(composeYAML), &parsed); err != nil {
+		return nil
+	}
+	var imgs []string
+	seen := make(map[string]bool)
+	for _, svc := range parsed.Services {
+		img := strings.TrimSpace(svc.Image)
+		if img == "" || strings.Contains(img, "${") || seen[img] {
+			continue
+		}
+		seen[img] = true
+		imgs = append(imgs, img)
+	}
+	return imgs
 }
 
 func (r *DockerRuntime) RestartApp(ctx context.Context, app *store.App, appDir string) error {

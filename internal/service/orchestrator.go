@@ -62,6 +62,8 @@ type CreateAppInput struct {
 	ServiceName  string            `json:"service_name"`
 	InternalPort int               `json:"internal_port"`
 	Domain       string            `json:"domain"`
+	PathPrefix   string            `json:"path_prefix,omitempty"`
+	StripPrefix  bool              `json:"strip_prefix,omitempty"`
 	HealthPath   string            `json:"health_path"`
 	Env          map[string]string `json:"env"`
 	DryRun       bool              `json:"dry_run"`
@@ -183,7 +185,7 @@ func (o *Orchestrator) CreateApp(ctx context.Context, actor Actor, in CreateAppI
 		return nil, fmt.Errorf("deploy container failed: %w", err)
 	}
 
-	if err := o.syncAppPrimarySite(ctx, app); err != nil {
+	if err := o.syncAppPrimarySite(ctx, app, in.PathPrefix, in.StripPrefix); err != nil {
 		_ = o.store.UpdateRevisionStatus(rev.ID, "failed", err.Error())
 		_ = o.store.UpdateAppStatus(app.ID, "error")
 		o.audit(actor, "create_app", app.Name, "L1", map[string]any{"domain": app.Domain}, "error", err.Error(), time.Since(start))
@@ -356,7 +358,7 @@ func (o *Orchestrator) DeployApp(ctx context.Context, actor Actor, in DeployAppI
 	app.Status = "running"
 	_ = o.store.UpdateApp(app)
 	_ = o.store.UpdateRevisionStatus(rev.ID, "active", "deployed and healthy")
-	_ = o.syncAppPrimarySite(ctx, app)
+	_ = o.syncAppPrimarySite(ctx, app, "", false)
 
 	o.audit(actor, "deploy_app", app.Name, "L1", map[string]any{"version": nextVersion}, "ok", "healthy", time.Since(start))
 	outApp := *app
@@ -404,7 +406,7 @@ func (o *Orchestrator) RollbackApp(ctx context.Context, actor Actor, appName str
 		app.Status = "unhealthy"
 	}
 	_ = o.store.UpdateApp(app)
-	_ = o.syncAppPrimarySite(ctx, app)
+	_ = o.syncAppPrimarySite(ctx, app, "", false)
 
 	o.audit(actor, "rollback_app", app.Name, "L1", map[string]any{"target_version": targetVersion}, "ok", "rolled back", time.Since(start))
 	outApp := *app
@@ -452,7 +454,7 @@ func (o *Orchestrator) BindDomain(ctx context.Context, actor Actor, appName, dom
 	}
 	oldDomain := app.Domain
 	app.Domain = domain
-	if err := o.syncAppPrimarySite(ctx, app); err != nil {
+	if err := o.syncAppPrimarySite(ctx, app, "", false); err != nil {
 		app.Domain = oldDomain
 		o.audit(actor, "bind_domain", app.Name, "L1", map[string]any{"domain": domain}, "error", err.Error(), time.Since(start))
 		return nil, TLSCertStatus{}, err

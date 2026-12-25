@@ -84,7 +84,7 @@ func TestImageAndComposeLifecycleWithRollbackAndL2Approval(t *testing.T) {
 	if created.App.Env["DB_PASSWORD"] == "super-secret-db-pass" {
 		t.Fatalf("expected agent response to mask DB_PASSWORD, got %s", created.App.Env["DB_PASSWORD"])
 	}
-	caddySite := filepath.Join(cfg.CaddySitesDir(), "orders.caddy")
+	caddySite := filepath.Join(cfg.CaddySitesDir(), "orders.api.test.local.caddy")
 	if b, err := os.ReadFile(caddySite); err != nil || !strings.Contains(string(b), "reverse_proxy orders:8080") {
 		t.Fatalf("expected caddy site file, err=%v content=%s", err, string(b))
 	}

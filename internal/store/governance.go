@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"strconv"
 	"time"
@@ -223,6 +224,15 @@ func (s *Store) GetAlertSettings(defaults AlertSettings) AlertSettings {
 			res.CooldownMinutes = n
 		}
 	}
+	if v, ok := s.GetSetting("image_mirrors"); ok {
+		var list []string
+		if json.Unmarshal([]byte(v), &list) == nil {
+			res.ImageMirrors = list
+		}
+	}
+	if v, ok := s.GetSetting("ghcr_mirror"); ok {
+		res.GHCRMirror = v
+	}
 	if res.CooldownMinutes <= 0 {
 		res.CooldownMinutes = 10
 	}
@@ -230,6 +240,10 @@ func (s *Store) GetAlertSettings(defaults AlertSettings) AlertSettings {
 }
 
 func (s *Store) SaveAlertSettings(cfg AlertSettings) error {
+	mirrorsJSON, _ := json.Marshal(cfg.ImageMirrors)
+	if cfg.ImageMirrors == nil {
+		mirrorsJSON = []byte("[]")
+	}
 	pairs := map[string]string{
 		"feishu_webhook":   cfg.FeishuWebhook,
 		"feishu_secret":    cfg.FeishuSecret,
@@ -238,6 +252,8 @@ func (s *Store) SaveAlertSettings(cfg AlertSettings) error {
 		"mem_threshold":    strconv.FormatFloat(cfg.MemThreshold, 'f', 1, 64),
 		"tls_warn_days":    strconv.Itoa(cfg.TLSWarnDays),
 		"cooldown_minutes": strconv.Itoa(cfg.CooldownMinutes),
+		"image_mirrors":    string(mirrorsJSON),
+		"ghcr_mirror":      cfg.GHCRMirror,
 	}
 	for k, v := range pairs {
 		if err := s.SetSetting(k, v); err != nil {

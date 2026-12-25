@@ -35,7 +35,7 @@ func TestCaddySyncAndAccessLog5xxParsing(t *testing.T) {
 		t.Fatalf("SyncSite: %v", err)
 	}
 
-	siteBytes, err := os.ReadFile(filepath.Join(sitesDir, "payments.caddy"))
+	siteBytes, err := os.ReadFile(filepath.Join(sitesDir, "payments.api.example.com.caddy"))
 	if err != nil {
 		t.Fatalf("read site file: %v", err)
 	}

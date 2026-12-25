@@ -139,6 +139,27 @@ func (c *DockerClient) PullImage(ctx context.Context, image string) error {
 	return nil
 }
 
+// TagImage tags a pulled mirror image back to its canonical original repo:tag.
+func (c *DockerClient) TagImage(ctx context.Context, sourceRef, targetRef string) error {
+	repo, tag := SplitRepoAndTag(targetRef)
+	if repo == "" || tag == "" {
+		return nil
+	}
+	q := url.Values{}
+	q.Set("repo", repo)
+	q.Set("tag", tag)
+	resp, err := c.do(ctx, http.MethodPost, "/images/"+url.PathEscape(sourceRef)+"/tag?"+q.Encode(), nil)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+		return fmt.Errorf("tag image %s -> %s: %d %s", sourceRef, targetRef, resp.StatusCode, strings.TrimSpace(string(msg)))
+	}
+	return nil
+}
+
 func (c *DockerClient) ImageExists(ctx context.Context, image string) (bool, error) {
 	resp, err := c.do(ctx, http.MethodGet, "/images/"+url.PathEscape(image)+"/json", nil)
 	if err != nil {

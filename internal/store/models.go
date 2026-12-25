@@ -47,6 +47,8 @@ type Site struct {
 	Type          SiteType          `json:"type"` // proxy | static | redirect
 	Domain        string            `json:"domain"`
 	Aliases       []string          `json:"aliases,omitempty"`
+	PathPrefix    string            `json:"path_prefix"`              // e.g. "/" (default), "/api/orders", "/docs"
+	StripPrefix   bool              `json:"strip_prefix"`             // strip path_prefix before forwarding/serving
 	AppName       string            `json:"app_name,omitempty"`       // linked DockPilot Docker app (optional for proxy)
 	Upstream      string            `json:"upstream,omitempty"`       // e.g. orders:8080 or http://127.0.0.1:9000
 	HealthPath    string            `json:"health_path,omitempty"`    // proxy upstream health check uri
@@ -87,6 +89,22 @@ func (s Site) AllDomains() []string {
 		}
 	}
 	return out
+}
+
+// NormalizePathPrefix returns "/" for root or a clean "/prefix" with no trailing slash.
+func NormalizePathPrefix(p string) string {
+	p = strings.TrimSpace(p)
+	if p == "" || p == "/" {
+		return "/"
+	}
+	if !strings.HasPrefix(p, "/") {
+		p = "/" + p
+	}
+	p = strings.TrimRight(p, "/")
+	if p == "" {
+		return "/"
+	}
+	return p
 }
 
 type App struct {
@@ -180,13 +198,15 @@ type AlertEvent struct {
 }
 
 type AlertSettings struct {
-	FeishuWebhook   string  `json:"feishu_webhook"`
-	FeishuSecret    string  `json:"feishu_secret"`
-	BaseDomain      string  `json:"base_domain"`
-	DiskThreshold   float64 `json:"disk_threshold"`
-	MemThreshold    float64 `json:"mem_threshold"`
-	TLSWarnDays     int     `json:"tls_warn_days"`
-	CooldownMinutes int     `json:"cooldown_minutes"`
+	FeishuWebhook   string   `json:"feishu_webhook"`
+	FeishuSecret    string   `json:"feishu_secret"`
+	BaseDomain      string   `json:"base_domain"`
+	DiskThreshold   float64  `json:"disk_threshold"`
+	MemThreshold    float64  `json:"mem_threshold"`
+	TLSWarnDays     int      `json:"tls_warn_days"`
+	CooldownMinutes int      `json:"cooldown_minutes"`
+	ImageMirrors    []string `json:"image_mirrors"`
+	GHCRMirror      string   `json:"ghcr_mirror"`
 }
 
 var (

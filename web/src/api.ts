@@ -64,6 +64,8 @@ export interface SiteItem {
   type: SiteType;
   domain: string;
   aliases?: string[];
+  path_prefix: string;
+  strip_prefix: boolean;
   app_name?: string;
   upstream?: string;
   health_path?: string;
@@ -88,6 +90,7 @@ export interface SiteListEntry {
   site: SiteItem;
   tls: TLSCertStatus;
   caddy_config: string;
+  shared_domain_count?: number;
 }
 
 export interface SiteDetailResp {
@@ -195,6 +198,8 @@ export interface AlertSettings {
   mem_threshold: number;
   tls_warn_days: number;
   cooldown_minutes: number;
+  image_mirrors: string[];
+  ghcr_mirror: string;
 }
 
 export class ApiClient {

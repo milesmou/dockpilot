@@ -34,6 +34,7 @@ func main() {
 	defer st.Close()
 
 	var rt runtime.ContainerRuntime
+	var dockerRT *runtime.DockerRuntime
 	if cfg.RuntimeMode == "mock" {
 		rt = runtime.NewMockRuntime()
 	} else {
@@ -45,6 +46,7 @@ func main() {
 			log.Printf("WARN: Docker Engine unreachable at %s (%v); falling back to mock runtime for local preview", cfg.DockerHost, pingErr)
 			rt = runtime.NewMockRuntime()
 		} else {
+			dockerRT = dr
 			rt = dr
 		}
 	}
@@ -62,7 +64,18 @@ func main() {
 		MemThreshold:    cfg.MemThreshold,
 		TLSWarnDays:     cfg.TLSWarnDays,
 		CooldownMinutes: 10,
+		ImageMirrors:    cfg.ImageMirrors,
+		GHCRMirror:      cfg.GHCRMirror,
 	})
+	if dockerRT != nil {
+		dockerRT.SetMirrorProvider(func() runtime.MirrorConfig {
+			s := notifier.Settings()
+			return runtime.MirrorConfig{
+				DockerHubMirrors: s.ImageMirrors,
+				GHCRMirror:       s.GHCRMirror,
+			}
+		})
+	}
 
 	orch := service.NewOrchestrator(cfg, st, rt, cm, notifier)
 	mon := monitor.New(cfg, orch, notifier)

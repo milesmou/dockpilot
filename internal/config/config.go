@@ -24,6 +24,8 @@ type Config struct {
 	AgentToken      string
 	FeishuWebhook   string
 	FeishuSecret    string
+	ImageMirrors    []string
+	GHCRMirror      string
 	MonitorInterval time.Duration
 	DiskThreshold   float64
 	MemThreshold    float64
@@ -46,6 +48,8 @@ func Load(args []string) (*Config, error) {
 		AgentToken:      os.Getenv("DOCKPILOT_AGENT_TOKEN"),
 		FeishuWebhook:   os.Getenv("DOCKPILOT_FEISHU_WEBHOOK"),
 		FeishuSecret:    os.Getenv("DOCKPILOT_FEISHU_SECRET"),
+		ImageMirrors:    envStringSlice("DOCKPILOT_IMAGE_MIRRORS", []string{"docker.1ms.run", "docker.m.daocloud.io", "docker.xuanyuan.me"}),
+		GHCRMirror:      envOrDefault("DOCKPILOT_GHCR_MIRROR", "ghcr.m.daocloud.io"),
 		MonitorInterval: envDuration("DOCKPILOT_MONITOR_INTERVAL", 30*time.Second),
 		DiskThreshold:   envFloat("DOCKPILOT_DISK_THRESHOLD", 85),
 		MemThreshold:    envFloat("DOCKPILOT_MEM_THRESHOLD", 90),
@@ -127,6 +131,23 @@ func envDuration(key string, fallback time.Duration) time.Duration {
 		}
 	}
 	return fallback
+}
+
+func envStringSlice(key string, fallback []string) []string {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		cp := make([]string, len(fallback))
+		copy(cp, fallback)
+		return cp
+	}
+	var out []string
+	for _, part := range strings.Split(raw, ",") {
+		p := strings.TrimSpace(part)
+		if p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 func randomHex(n int) string {

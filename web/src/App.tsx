@@ -12,6 +12,7 @@ import {
   HardDrive,
   Layers,
   LogOut,
+  Menu,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -23,6 +24,7 @@ import {
   Stethoscope,
   Terminal,
   Trash2,
+  X,
 } from 'lucide-react';
 import {
   AlertEventItem,
@@ -75,6 +77,7 @@ export default function App() {
   const [mcpEndpoint, setMcpEndpoint] = useState('');
 
   const [loading, setLoading] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
   const [toast, setToast] = useState<{ msg: string; error?: boolean } | null>(null);
 
   // Modals
@@ -270,326 +273,463 @@ export default function App() {
 
   const pendingCount = approvals.filter((a) => a.status === 'pending').length;
 
+  const pageMeta: Record<Tab, { title: string; subtitle: string }> = {
+    apps: { title: '应用管理', subtitle: `托管 Docker 镜像与 Compose API 服务 · 泛域名 *.${authInfo.base_domain}` },
+    sites: { title: '网站管理', subtitle: 'Caddy 自动 HTTPS 反向代理、静态网站部署与 301/302 域名跳转' },
+    images: { title: '本地镜像', subtitle: '查看宿主机 Docker 镜像、离线 .tar/.tar.gz 上传导入与悬空清理' },
+    approvals: { title: 'L2 安全审批', subtitle: 'Agent 发起的删除应用/网站等高危操作需经人工确认后方可执行' },
+    alerts: { title: '告警记录', subtitle: '30 秒自动巡检、容器崩溃、磁盘/内存水位与 HTTPS 证书到期飞书推送' },
+    audit: { title: '操作审计', subtitle: '完整记录人工面板操作与 AI Agent MCP 调用耗时及结果' },
+    settings: { title: '飞书告警 & Agent MCP', subtitle: '配置飞书加签机器人、监控阈值并复制 MCP 接入片段' },
+  };
+
+  const selectTab = (next: Tab) => {
+    setTab(next);
+    setSidebarOpen(false);
+  };
+
+  const memPct = overview ? Math.min(100, overview.host.mem_used_pct) : 0;
+  const diskPct = overview ? Math.min(100, overview.host.disk_used_pct) : 0;
+  const barColor = (pct: number, warn: number) => (pct >= warn ? '#ef4444' : pct >= warn - 15 ? '#f59e0b' : '#10b981');
+
   return (
-    <div className="app-shell">
-      <header className="topbar">
-        <div className="brand">
-          <div className="brand-icon"><Box size={20} /></div>
-          <div>
-            <h1>DockPilot</h1>
-            <span>
-              单机 Docker 自动化控制面 · 模式 <strong className="mono">{authInfo.runtime_mode}</strong> · 身份{' '}
-              <strong className="mono">{authInfo.actor_type}</strong>
-            </span>
-          </div>
-        </div>
-        <div className="actions-row">
-          <button className="btn" onClick={() => refreshAll(client)} disabled={loading}>
-            <RefreshCw size={14} /> 刷新
-          </button>
-          <button className="btn btn-primary" onClick={() => setShowCreate(true)}>
-            <Plus size={14} /> 新建应用
-          </button>
-          <button className="btn" onClick={handleLogout} title="退出">
-            <LogOut size={14} />
-          </button>
-        </div>
-      </header>
+    <div className="console-layout">
+      <div className={`sidebar-backdrop ${sidebarOpen ? 'open' : ''}`} onClick={() => setSidebarOpen(false)} />
 
-      {overview && (
-        <section className="stats-grid">
-          <div className="stat-card">
-            <div className="stat-label"><Server size={14} /> 应用 / 网站</div>
-            <div className="stat-value">{overview.app_count} / {overview.site_count}</div>
-            <div className="stat-sub">容器数 {overview.container_count} · {overview.host.hostname}</div>
-          </div>
-          <div className="stat-card">
-            <div className="stat-label"><Cpu size={14} /> 内存水位</div>
-            <div className="stat-value">{overview.host.mem_used_pct.toFixed(1)}%</div>
-            <div className="stat-sub">{overview.host.mem_used_mb} / {overview.host.mem_total_mb} MB · Load {overview.host.load_1m.toFixed(2)}</div>
-          </div>
-          <div className="stat-card">
-            <div className="stat-label"><HardDrive size={14} /> 磁盘水位</div>
-            <div className="stat-value">{overview.host.disk_used_pct.toFixed(1)}%</div>
-            <div className="stat-sub">{overview.host.disk_used_gb.toFixed(1)} / {overview.host.disk_total_gb.toFixed(1)} GB</div>
-          </div>
-          <div className="stat-card">
-            <div className="stat-label"><ShieldAlert size={14} /> 待审批 L2</div>
-            <div className="stat-value" style={{ color: pendingCount > 0 ? '#fbbf24' : '#34d399' }}>
-              {pendingCount}
+      <aside className={`sidebar ${sidebarOpen ? 'open' : ''}`}>
+        <div className="sidebar-header">
+          <div className="brand">
+            <div className="brand-icon"><Box size={18} /></div>
+            <div>
+              <h1>DockPilot</h1>
+              <span className="mono">{authInfo.runtime_mode} mode</span>
             </div>
-            <div className="stat-sub">泛域名 *.{authInfo.base_domain}</div>
           </div>
-        </section>
-      )}
-
-      <nav className="tabs">
-        <button className={`tab-btn ${tab === 'apps' ? 'active' : ''}`} onClick={() => setTab('apps')}>
-          <Box size={15} /> 应用管理 ({apps.length})
-        </button>
-        <button className={`tab-btn ${tab === 'sites' ? 'active' : ''}`} onClick={() => setTab('sites')}>
-          <Globe size={15} /> 网站管理 ({sites.length})
-        </button>
-        <button className={`tab-btn ${tab === 'images' ? 'active' : ''}`} onClick={() => setTab('images')}>
-          <Layers size={15} /> 本地镜像 ({images.length})
-        </button>
-        <button className={`tab-btn ${tab === 'approvals' ? 'active' : ''}`} onClick={() => setTab('approvals')}>
-          <ClipboardCheck size={15} /> L2 审批
-          {pendingCount > 0 && <span className="badge badge-amber">{pendingCount}</span>}
-        </button>
-        <button className={`tab-btn ${tab === 'alerts' ? 'active' : ''}`} onClick={() => setTab('alerts')}>
-          <Bell size={15} /> 告警记录
-        </button>
-        <button className={`tab-btn ${tab === 'audit' ? 'active' : ''}`} onClick={() => setTab('audit')}>
-          <ScrollText size={15} /> 操作审计
-        </button>
-        {authInfo.actor_type === 'admin' && (
-          <button className={`tab-btn ${tab === 'settings' ? 'active' : ''}`} onClick={() => setTab('settings')}>
-            <Settings size={15} /> 飞书告警 & Agent MCP
+          <button className="btn btn-ghost btn-sm mobile-menu-btn" onClick={() => setSidebarOpen(false)} aria-label="关闭菜单">
+            <X size={16} />
           </button>
-        )}
-      </nav>
+        </div>
 
-      {tab === 'apps' && (
-        <section className="app-list">
-          {apps.length === 0 ? (
-            <div className="card" style={{ textAlign: 'center', padding: 42 }}>
-              <p style={{ color: 'var(--muted)', marginBottom: 14 }}>还没有托管的 Docker API 应用</p>
-              <button className="btn btn-primary" onClick={() => setShowCreate(true)}>
-                <Plus size={14} /> 创建第一个应用（自动配 Caddy HTTPS）
+        <nav className="sidebar-nav">
+          <div>
+            <div className="nav-group-label">工作负载</div>
+            <div className="nav-list">
+              <button className={`nav-item ${tab === 'apps' ? 'active' : ''}`} onClick={() => selectTab('apps')}>
+                <span className="nav-item-left"><Box size={16} /> 应用管理</span>
+                <span className="nav-count">{apps.length}</span>
+              </button>
+              <button className={`nav-item ${tab === 'sites' ? 'active' : ''}`} onClick={() => selectTab('sites')}>
+                <span className="nav-item-left"><Globe size={16} /> 网站管理</span>
+                <span className="nav-count">{sites.length}</span>
+              </button>
+              <button className={`nav-item ${tab === 'images' ? 'active' : ''}`} onClick={() => selectTab('images')}>
+                <span className="nav-item-left"><Layers size={16} /> 本地镜像</span>
+                <span className="nav-count">{images.length}</span>
               </button>
             </div>
-          ) : (
-            apps.map((app) => (
-              <div className="app-row" key={app.id}>
-                <div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                    <strong style={{ fontSize: 16 }}>{app.name}</strong>
-                    <StatusBadge status={app.status} />
-                    <span className="badge badge-blue mono">{app.mode}</span>
-                    {app.pull_policy === 'never' && <span className="badge badge-green mono">local-only</span>}
-                    <span className="badge badge-gray mono">v{app.current_revision}</span>
-                  </div>
-                  <div className="app-meta">
-                    {app.domain && (
-                      <a href={`https://${app.domain}`} target="_blank" rel="noreferrer" className="mono">
-                        <Globe size={12} style={{ verticalAlign: -1, marginRight: 4 }} />
-                        https://{app.domain}
-                      </a>
-                    )}
-                    <span className="mono">:{app.internal_port}{app.health_path}</span>
-                    {app.mode === 'image' && app.image && <span className="mono">{app.image}</span>}
-                    {app.mode === 'compose' && <span className="mono">service: {app.service_name}</span>}
-                  </div>
-                </div>
-                <div className="actions-row">
-                  <button className="btn btn-sm btn-primary" onClick={() => setDeployTarget(app)}>
-                    <Send size={12} /> 发布
-                  </button>
-                  <button className="btn btn-sm" onClick={() => runDiagnose(app.name)}>
-                    <Stethoscope size={12} /> 诊断
-                  </button>
-                  <button className="btn btn-sm" onClick={() => openLogs(app.name)}>
-                    <Terminal size={12} /> 日志
-                  </button>
-                  <button className="btn btn-sm" onClick={() => setDomainTarget(app)}>
-                    <Globe size={12} /> 域名
-                  </button>
-                  <button className="btn btn-sm" onClick={() => handleRestart(app.name)}>
-                    <RefreshCw size={12} /> 重启
-                  </button>
-                  {app.prev_revision > 0 && (
-                    <button className="btn btn-sm" onClick={() => handleRollback(app.name)}>
-                      <RotateCcw size={12} /> 回滚
-                    </button>
-                  )}
-                  <button className="btn btn-sm btn-danger" onClick={() => handleDelete(app.name)}>
-                    <Trash2 size={12} />
-                  </button>
-                </div>
-              </div>
-            ))
-          )}
-        </section>
-      )}
-
-      {tab === 'sites' && (
-        <SitesView
-          client={client}
-          sites={sites}
-          apps={apps}
-          baseDomain={authInfo.base_domain}
-          onRefresh={() => refreshAll(client)}
-          onToast={showToast}
-        />
-      )}
-
-      {tab === 'images' && (
-        <ImagesView
-          client={client}
-          images={images}
-          isAdmin={authInfo.actor_type === 'admin'}
-          onRefresh={() => refreshAll(client)}
-          onToast={showToast}
-          onDeployFromImage={(tag) => {
-            setPrefillImage({ image: tag, pullPolicy: 'never' });
-            setShowCreate(true);
-          }}
-        />
-      )}
-
-      {tab === 'approvals' && (
-        <section className="card">
-          <div className="card-header">
-            <strong>L2 高危操作审批队列（Agent 请求删除等破坏性操作将先挂起并推飞书）</strong>
           </div>
-          {approvals.length === 0 ? (
-            <p style={{ color: 'var(--muted)' }}>暂无审批单</p>
-          ) : (
-            <div className="table-wrap">
-              <table>
-                <thead>
-                  <tr>
-                    <th>单号</th>
-                    <th>动作</th>
-                    <th>目标应用</th>
-                    <th>申请人</th>
-                    <th>原因</th>
-                    <th>状态</th>
-                    <th>操作</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {approvals.map((a) => (
-                    <tr key={a.id}>
-                      <td className="mono">{a.id}</td>
-                      <td className="mono">{a.action}</td>
-                      <td className="mono">{a.target_app}</td>
-                      <td className="mono">{a.requested_by}</td>
-                      <td>{a.reason}</td>
-                      <td><StatusBadge status={a.status} /></td>
-                      <td>
-                        {a.status === 'pending' && authInfo.actor_type === 'admin' ? (
-                          <div className="actions-row">
-                            <button className="btn btn-sm btn-primary" onClick={() => handleDecision(a.id, true)}>批准执行</button>
-                            <button className="btn btn-sm btn-danger" onClick={() => handleDecision(a.id, false)}>拒绝</button>
-                          </div>
-                        ) : (
-                          <span style={{ color: 'var(--muted)', fontSize: 12 }}>{a.result_message || '-'}</span>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+
+          <div>
+            <div className="nav-group-label">安全与可观测</div>
+            <div className="nav-list">
+              <button className={`nav-item ${tab === 'approvals' ? 'active' : ''}`} onClick={() => selectTab('approvals')}>
+                <span className="nav-item-left"><ClipboardCheck size={16} /> L2 审批</span>
+                {pendingCount > 0 ? (
+                  <span className="badge badge-amber">{pendingCount}</span>
+                ) : (
+                  <span className="nav-count">0</span>
+                )}
+              </button>
+              <button className={`nav-item ${tab === 'alerts' ? 'active' : ''}`} onClick={() => selectTab('alerts')}>
+                <span className="nav-item-left"><Bell size={16} /> 告警记录</span>
+                <span className="nav-count">{alerts.length}</span>
+              </button>
+              <button className={`nav-item ${tab === 'audit' ? 'active' : ''}`} onClick={() => selectTab('audit')}>
+                <span className="nav-item-left"><ScrollText size={16} /> 操作审计</span>
+              </button>
+            </div>
+          </div>
+
+          {authInfo.actor_type === 'admin' && (
+            <div>
+              <div className="nav-group-label">系统集成</div>
+              <div className="nav-list">
+                <button className={`nav-item ${tab === 'settings' ? 'active' : ''}`} onClick={() => selectTab('settings')}>
+                  <span className="nav-item-left"><Settings size={16} /> 飞书 & Agent MCP</span>
+                </button>
+              </div>
             </div>
           )}
-        </section>
-      )}
+        </nav>
 
-      {tab === 'alerts' && (
-        <section className="card">
-          <div className="card-header">
-            <strong>巡检与飞书告警事件</strong>
-            {authInfo.actor_type === 'admin' && (
+        <div className="sidebar-footer">
+          {overview && (
+            <div className="host-mini-box">
+              <div className="host-mini-row">
+                <span className="mono" style={{ color: 'var(--text-soft)', fontWeight: 600 }}>{overview.host.hostname}</span>
+                <span className="mono">Load {overview.host.load_1m.toFixed(2)}</span>
+              </div>
+              <div className="host-mini-row">
+                <span>内存</span>
+                <span className="mono">{memPct.toFixed(0)}%</span>
+              </div>
+              <div className="mini-bar-track">
+                <div className="mini-bar-fill" style={{ width: `${memPct}%`, background: barColor(memPct, 90) }} />
+              </div>
+              <div className="host-mini-row">
+                <span>磁盘</span>
+                <span className="mono">{diskPct.toFixed(0)}%</span>
+              </div>
+              <div className="mini-bar-track" style={{ marginBottom: 0 }}>
+                <div className="mini-bar-fill" style={{ width: `${diskPct}%`, background: barColor(diskPct, 85) }} />
+              </div>
+            </div>
+          )}
+          <div className="user-row">
+            <span className="badge badge-blue mono">{authInfo.actor_type}</span>
+            <button className="btn btn-ghost btn-sm" onClick={handleLogout} title="退出登录">
+              <LogOut size={13} /> 退出
+            </button>
+          </div>
+        </div>
+      </aside>
+
+      <div className="main-area">
+        <header className="page-header">
+          <div className="page-header-left">
+            <button className="btn btn-sm mobile-menu-btn" onClick={() => setSidebarOpen(true)} aria-label="打开菜单">
+              <Menu size={16} />
+            </button>
+            <div style={{ minWidth: 0 }}>
+              <h2 className="page-title">{pageMeta[tab].title}</h2>
+              <div className="page-subtitle">{pageMeta[tab].subtitle}</div>
+            </div>
+          </div>
+          <div className="actions-row">
+            <button className="btn btn-sm" onClick={() => refreshAll(client)} disabled={loading}>
+              <RefreshCw size={13} /> 刷新
+            </button>
+            {tab === 'apps' && (
+              <button className="btn btn-sm btn-primary" onClick={() => setShowCreate(true)}>
+                <Plus size={14} /> 新建应用
+              </button>
+            )}
+            {tab === 'alerts' && authInfo.actor_type === 'admin' && (
               <button className="btn btn-sm btn-primary" onClick={handleTestFeishu}>
-                <Bell size={13} /> 发送飞书测试卡片
+                <Bell size={13} /> 发送测试卡片
               </button>
             )}
           </div>
-          {alerts.length === 0 ? (
-            <p style={{ color: 'var(--muted)' }}>暂无告警记录</p>
-          ) : (
-            <div className="table-wrap">
-              <table>
-                <thead>
-                  <tr>
-                    <th>时间</th>
-                    <th>级别</th>
-                    <th>分类</th>
-                    <th>标题</th>
-                    <th>飞书投递</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {alerts.map((e) => (
-                    <tr key={e.id}>
-                      <td className="mono">{new Date(e.created_at).toLocaleString()}</td>
-                      <td><StatusBadge status={e.severity} /></td>
-                      <td className="mono">{e.category}</td>
-                      <td>{e.title}</td>
-                      <td>
-                        {e.delivered ? (
-                          <span className="badge badge-green">已送达</span>
-                        ) : (
-                          <span className="badge badge-gray" title={e.delivery_err}>{e.delivery_err || '未配置'}</span>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+        </header>
+
+        <main className="page-content">
+          {tab === 'apps' && overview && (
+            <section className="stats-grid">
+              <div className="stat-card">
+                <div className="stat-label">
+                  <span className="stat-label-left"><Server size={14} /> 应用 / 网站</span>
+                  <span className="badge badge-blue mono">{overview.container_count} 容器</span>
+                </div>
+                <div className="stat-value">{overview.app_count} / {overview.site_count}</div>
+                <div className="stat-sub mono">*.{authInfo.base_domain}</div>
+              </div>
+              <div className="stat-card">
+                <div className="stat-label">
+                  <span className="stat-label-left"><Cpu size={14} /> 内存水位</span>
+                  <span className="mono">{overview.host.mem_used_mb} MB</span>
+                </div>
+                <div className="stat-value">{memPct.toFixed(1)}%</div>
+                <div className="mini-bar-track" style={{ marginTop: 8, marginBottom: 0 }}>
+                  <div className="mini-bar-fill" style={{ width: `${memPct}%`, background: barColor(memPct, 90) }} />
+                </div>
+              </div>
+              <div className="stat-card">
+                <div className="stat-label">
+                  <span className="stat-label-left"><HardDrive size={14} /> 磁盘水位</span>
+                  <span className="mono">{overview.host.disk_used_gb.toFixed(1)} / {overview.host.disk_total_gb.toFixed(0)} GB</span>
+                </div>
+                <div className="stat-value">{diskPct.toFixed(1)}%</div>
+                <div className="mini-bar-track" style={{ marginTop: 8, marginBottom: 0 }}>
+                  <div className="mini-bar-fill" style={{ width: `${diskPct}%`, background: barColor(diskPct, 85) }} />
+                </div>
+              </div>
+              <div className="stat-card">
+                <div className="stat-label">
+                  <span className="stat-label-left"><ShieldAlert size={14} /> 待审批 L2</span>
+                  <span className="mono">{overview.tls_certificates.length} TLS</span>
+                </div>
+                <div className="stat-value" style={{ color: pendingCount > 0 ? '#fbbf24' : '#34d399' }}>
+                  {pendingCount}
+                </div>
+                <div className="stat-sub">{pendingCount > 0 ? '有 Agent 高危操作待确认' : '当前无待处理审批'}</div>
+              </div>
+            </section>
           )}
-        </section>
-      )}
 
-      {tab === 'audit' && (
-        <section className="card">
-          <div className="card-header">
-            <strong>人机操作审计日志</strong>
-          </div>
-          <div className="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>时间</th>
-                  <th>执行者</th>
-                  <th>风险</th>
-                  <th>动作</th>
-                  <th>目标</th>
-                  <th>状态</th>
-                  <th>摘要</th>
-                  <th>耗时</th>
-                </tr>
-              </thead>
-              <tbody>
-                {auditLogs.map((l) => (
-                  <tr key={l.id}>
-                    <td className="mono">{new Date(l.created_at).toLocaleString()}</td>
-                    <td>
-                      <span className={`badge ${l.actor_type === 'agent' ? 'badge-blue' : 'badge-gray'}`}>
-                        {l.actor_type}:{l.actor_id}
-                      </span>
-                    </td>
-                    <td className="mono">{l.risk_level}</td>
-                    <td className="mono">{l.action}</td>
-                    <td className="mono">{l.target}</td>
-                    <td><StatusBadge status={l.status} /></td>
-                    <td>{l.summary}</td>
-                    <td className="mono">{l.duration_ms}ms</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </section>
-      )}
+          {tab === 'apps' && (
+            <section className="app-list">
+              {apps.length === 0 ? (
+                <div className="empty-state">
+                  <div className="empty-icon"><Box size={22} /></div>
+                  <h3 className="empty-title">还没有托管的 Docker API 应用</h3>
+                  <p className="empty-desc">
+                    支持从远程镜像、宿主机本地镜像或 Docker Compose 一键开站，自动写入 Caddy 配置并申请 HTTPS 证书。
+                  </p>
+                  <div className="actions-row">
+                    <button className="btn btn-primary" onClick={() => setShowCreate(true)}>
+                      <Plus size={14} /> 创建第一个应用
+                    </button>
+                    {images.length > 0 && (
+                      <button className="btn" onClick={() => selectTab('images')}>
+                        <Layers size={14} /> 从本地镜像 ({images.length}) 开站
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                apps.map((app) => (
+                  <div className="app-row" key={app.id}>
+                    <div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                        <strong style={{ fontSize: 15.5 }}>{app.name}</strong>
+                        <StatusBadge status={app.status} />
+                        <span className="badge badge-blue mono">{app.mode}</span>
+                        {app.pull_policy === 'never' && <span className="badge badge-green mono">local-only</span>}
+                        <span className="badge badge-gray mono">v{app.current_revision}</span>
+                      </div>
+                      <div className="app-meta">
+                        {app.domain && (
+                          <a href={`https://${app.domain}`} target="_blank" rel="noreferrer" className="mono">
+                            <Globe size={12} style={{ verticalAlign: -1, marginRight: 4 }} />
+                            https://{app.domain}
+                          </a>
+                        )}
+                        <span className="mono">:{app.internal_port}{app.health_path}</span>
+                        {app.mode === 'image' && app.image && <span className="mono">{app.image}</span>}
+                        {app.mode === 'compose' && <span className="mono">service: {app.service_name}</span>}
+                      </div>
+                    </div>
+                    <div className="actions-row">
+                      <button className="btn btn-sm btn-primary" onClick={() => setDeployTarget(app)}>
+                        <Send size={12} /> 发布
+                      </button>
+                      <button className="btn btn-sm" onClick={() => runDiagnose(app.name)}>
+                        <Stethoscope size={12} /> 诊断
+                      </button>
+                      <button className="btn btn-sm" onClick={() => openLogs(app.name)}>
+                        <Terminal size={12} /> 日志
+                      </button>
+                      <button className="btn btn-sm" onClick={() => setDomainTarget(app)}>
+                        <Globe size={12} /> 域名
+                      </button>
+                      <button className="btn btn-sm" onClick={() => handleRestart(app.name)}>
+                        <RefreshCw size={12} /> 重启
+                      </button>
+                      {app.prev_revision > 0 && (
+                        <button className="btn btn-sm" onClick={() => handleRollback(app.name)}>
+                          <RotateCcw size={12} /> 回滚
+                        </button>
+                      )}
+                      <button className="btn btn-sm btn-danger" onClick={() => handleDelete(app.name)}>
+                        <Trash2 size={12} />
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </section>
+          )}
 
-      {tab === 'settings' && settings && (
-        <SettingsPanel
-          settings={settings}
-          agentToken={agentToken}
-          mcpEndpoint={mcpEndpoint}
-          onSave={async (next) => {
-            await client.request('/api/settings', { method: 'PUT', body: JSON.stringify(next) });
-            showToast('配置已保存');
-            refreshAll(client);
-          }}
-          onTestFeishu={handleTestFeishu}
-          onCopy={(msg) => showToast(msg)}
-        />
-      )}
+          {tab === 'sites' && (
+            <SitesView
+              client={client}
+              sites={sites}
+              apps={apps}
+              baseDomain={authInfo.base_domain}
+              onRefresh={() => refreshAll(client)}
+              onToast={showToast}
+            />
+          )}
+
+          {tab === 'images' && (
+            <ImagesView
+              client={client}
+              images={images}
+              isAdmin={authInfo.actor_type === 'admin'}
+              onRefresh={() => refreshAll(client)}
+              onToast={showToast}
+              onDeployFromImage={(tag) => {
+                setPrefillImage({ image: tag, pullPolicy: 'never' });
+                setShowCreate(true);
+              }}
+            />
+          )}
+
+          {tab === 'approvals' && (
+            <section className="card">
+              <div className="card-header">
+                <strong>审批队列</strong>
+              </div>
+              {approvals.length === 0 ? (
+                <div className="empty-state" style={{ padding: '36px 20px' }}>
+                  <div className="empty-icon"><ClipboardCheck size={20} /></div>
+                  <h3 className="empty-title">暂无待处理或历史审批单</h3>
+                  <p className="empty-desc">当 AI Agent 发起删除应用或网站等 L2 高危操作时，会自动挂起并推送飞书审批卡片。</p>
+                </div>
+              ) : (
+                <div className="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>单号</th>
+                        <th>动作</th>
+                        <th>目标</th>
+                        <th>申请人</th>
+                        <th>原因</th>
+                        <th>状态</th>
+                        <th>操作</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {approvals.map((a) => (
+                        <tr key={a.id}>
+                          <td className="mono">{a.id}</td>
+                          <td className="mono">{a.action}</td>
+                          <td className="mono">{a.target_app}</td>
+                          <td className="mono">{a.requested_by}</td>
+                          <td>{a.reason}</td>
+                          <td><StatusBadge status={a.status} /></td>
+                          <td>
+                            {a.status === 'pending' && authInfo.actor_type === 'admin' ? (
+                              <div className="actions-row">
+                                <button className="btn btn-sm btn-primary" onClick={() => handleDecision(a.id, true)}>批准执行</button>
+                                <button className="btn btn-sm btn-danger" onClick={() => handleDecision(a.id, false)}>拒绝</button>
+                              </div>
+                            ) : (
+                              <span style={{ color: 'var(--muted)', fontSize: 12 }}>{a.result_message || '-'}</span>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+          )}
+
+          {tab === 'alerts' && (
+            <section className="card">
+              <div className="card-header">
+                <strong>历史告警事件</strong>
+              </div>
+              {alerts.length === 0 ? (
+                <div className="empty-state" style={{ padding: '36px 20px' }}>
+                  <div className="empty-icon"><Bell size={20} /></div>
+                  <h3 className="empty-title">一切正常，暂无告警记录</h3>
+                  <p className="empty-desc">可在「飞书 & Agent MCP」页配置飞书机器人 Webhook，并点击右上角发送测试卡片验证连通性。</p>
+                </div>
+              ) : (
+                <div className="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>时间</th>
+                        <th>级别</th>
+                        <th>分类</th>
+                        <th>标题</th>
+                        <th>飞书投递</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {alerts.map((e) => (
+                        <tr key={e.id}>
+                          <td className="mono">{new Date(e.created_at).toLocaleString()}</td>
+                          <td><StatusBadge status={e.severity} /></td>
+                          <td className="mono">{e.category}</td>
+                          <td>{e.title}</td>
+                          <td>
+                            {e.delivered ? (
+                              <span className="badge badge-green">已送达</span>
+                            ) : (
+                              <span className="badge badge-gray" title={e.delivery_err}>{e.delivery_err || '未配置'}</span>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+          )}
+
+          {tab === 'audit' && (
+            <section className="card">
+              <div className="card-header">
+                <strong>人机操作审计日志</strong>
+              </div>
+              {auditLogs.length === 0 ? (
+                <div className="empty-state" style={{ padding: '36px 20px' }}>
+                  <div className="empty-icon"><ScrollText size={20} /></div>
+                  <h3 className="empty-title">暂无审计记录</h3>
+                  <p className="empty-desc">所有来自 Web 控制台和 AI Agent MCP 的部署、诊断、网站变更都会按时间记录在这里。</p>
+                </div>
+              ) : (
+                <div className="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>时间</th>
+                        <th>执行者</th>
+                        <th>风险</th>
+                        <th>动作</th>
+                        <th>目标</th>
+                        <th>状态</th>
+                        <th>摘要</th>
+                        <th>耗时</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {auditLogs.map((l) => (
+                        <tr key={l.id}>
+                          <td className="mono">{new Date(l.created_at).toLocaleString()}</td>
+                          <td>
+                            <span className={`badge ${l.actor_type === 'agent' ? 'badge-blue' : 'badge-gray'}`}>
+                              {l.actor_type}:{l.actor_id}
+                            </span>
+                          </td>
+                          <td className="mono">{l.risk_level}</td>
+                          <td className="mono">{l.action}</td>
+                          <td className="mono">{l.target}</td>
+                          <td><StatusBadge status={l.status} /></td>
+                          <td>{l.summary}</td>
+                          <td className="mono">{l.duration_ms}ms</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+          )}
+
+          {tab === 'settings' && settings && (
+            <SettingsPanel
+              settings={settings}
+              agentToken={agentToken}
+              mcpEndpoint={mcpEndpoint}
+              onSave={async (next) => {
+                await client.request('/api/settings', { method: 'PUT', body: JSON.stringify(next) });
+                showToast('配置已保存');
+                refreshAll(client);
+              }}
+              onTestFeishu={handleTestFeishu}
+              onCopy={(msg) => showToast(msg)}
+            />
+          )}
+        </main>
+      </div>
 
       {showCreate && (
         <CreateAppModal
@@ -749,6 +889,8 @@ function CreateAppModal({
   const [serviceName, setServiceName] = useState('api');
   const [internalPort, setInternalPort] = useState(8000);
   const [domain, setDomain] = useState('');
+  const [pathPrefix, setPathPrefix] = useState('/');
+  const [stripPrefix, setStripPrefix] = useState(false);
   const [healthPath, setHealthPath] = useState('/health');
   const [envText, setEnvText] = useState('LOG_LEVEL=info');
   const [submitting, setSubmitting] = useState(false);
@@ -777,6 +919,8 @@ function CreateAppModal({
         service_name: mode === 'compose' ? serviceName : name,
         internal_port: Number(internalPort),
         domain: domain.trim(),
+        path_prefix: pathPrefix.trim() || '/',
+        strip_prefix: stripPrefix,
         health_path: healthPath.trim() || '/health',
         env,
       });
@@ -869,15 +1013,26 @@ function CreateAppModal({
 
           <div className="form-grid">
             <div className="field">
-              <label>域名（留空则自动使用 {name || '<name>'}.{baseDomain}）</label>
+              <label>域名（留空默认 {name || '<name>'}.{baseDomain}）</label>
               <input className="input mono" placeholder={`${name || 'app'}.${baseDomain}`} value={domain} onChange={(e) => setDomain(e.target.value)} />
             </div>
             <div className="field">
-              <label>容器内监听端口 & 健康检查路径</label>
-              <div style={{ display: 'flex', gap: 8 }}>
-                <input className="input mono" type="number" style={{ width: 100 }} value={internalPort} onChange={(e) => setInternalPort(Number(e.target.value))} />
-                <input className="input mono" value={healthPath} onChange={(e) => setHealthPath(e.target.value)} />
+              <label>路径前缀（可选，共用域名时如 /api/orders）</label>
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                <input className="input mono" placeholder="/" value={pathPrefix} onChange={(e) => setPathPrefix(e.target.value)} />
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, whiteSpace: 'nowrap', margin: 0, color: 'var(--text)', fontSize: 12 }}>
+                  <input type="checkbox" checked={stripPrefix} disabled={pathPrefix.trim() === '' || pathPrefix.trim() === '/'} onChange={(e) => setStripPrefix(e.target.checked)} />
+                  去前缀
+                </label>
               </div>
+            </div>
+          </div>
+
+          <div className="field">
+            <label>容器内监听端口 & 健康检查路径</label>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <input className="input mono" type="number" style={{ width: 110 }} value={internalPort} onChange={(e) => setInternalPort(Number(e.target.value))} />
+              <input className="input mono" value={healthPath} onChange={(e) => setHealthPath(e.target.value)} />
             </div>
           </div>
 
@@ -1081,6 +1236,7 @@ function SettingsPanel({
   onCopy: (msg: string) => void;
 }) {
   const [form, setForm] = useState<AlertSettings>(settings);
+  const [mirrorsText, setMirrorsText] = useState((settings.image_mirrors || []).join('\n'));
   const [saving, setSaving] = useState(false);
 
   const mcpSnippet = JSON.stringify(
@@ -1102,7 +1258,11 @@ function SettingsPanel({
     e.preventDefault();
     setSaving(true);
     try {
-      await onSave(form);
+      const image_mirrors = mirrorsText
+        .split(/[\n,]/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      await onSave({ ...form, image_mirrors });
     } finally {
       setSaving(false);
     }
@@ -1161,6 +1321,25 @@ function SettingsPanel({
             <label>同告警冷却时间（分钟）</label>
             <input className="input" type="number" value={form.cooldown_minutes} onChange={(e) => setForm({ ...form, cooldown_minutes: Number(e.target.value) })} />
           </div>
+        </div>
+        <div className="field">
+          <label>Docker Hub 大陆镜像加速源（每行一个，按顺序尝试，全部失败回退官方源）</label>
+          <textarea
+            className="textarea"
+            style={{ minHeight: 82 }}
+            placeholder={"docker.1ms.run\ndocker.m.daocloud.io\ndocker.xuanyuan.me"}
+            value={mirrorsText}
+            onChange={(e) => setMirrorsText(e.target.value)}
+          />
+        </div>
+        <div className="field">
+          <label>GHCR (ghcr.io) 加速域名（留空则直连 ghcr.io）</label>
+          <input
+            className="input mono"
+            placeholder="ghcr.m.daocloud.io"
+            value={form.ghcr_mirror || ''}
+            onChange={(e) => setForm({ ...form, ghcr_mirror: e.target.value })}
+          />
         </div>
         <button className="btn btn-primary" type="submit" disabled={saving}>
           {saving ? '保存中...' : '保存配置'}

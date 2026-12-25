@@ -72,22 +72,66 @@ func TestWebsiteManagementLifecycle(t *testing.T) {
 	if proxyRes.Site.BasicAuthHash != "***" {
 		t.Fatalf("expected BasicAuthHash masked, got %q", proxyRes.Site.BasicAuthHash)
 	}
-	if !strings.Contains(proxyRes.CaddyConf, "shop.api.test.local, www.shop.api.test.local") ||
+	if !strings.Contains(proxyRes.CaddyConf, "shop.api.test.local") ||
 		!strings.Contains(proxyRes.CaddyConf, "reverse_proxy catalog:8080") ||
 		!strings.Contains(proxyRes.CaddyConf, "max_size 20MB") ||
 		!strings.Contains(proxyRes.CaddyConf, "basic_auth") {
 		t.Fatalf("unexpected Caddyfile:\n%s", proxyRes.CaddyConf)
 	}
+	// Alias domain file should also exist on disk
+	if _, err := os.Stat(filepath.Join(cfg.CaddySitesDir(), "www.shop.api.test.local.caddy")); err != nil {
+		t.Fatalf("expected alias domain caddy file: %v", err)
+	}
 
-	// Duplicate domain must be rejected
+	// Duplicate domain + same path_prefix "/" must be rejected
 	if _, err := orch.CreateSite(ctx, agent, service.CreateSiteInput{
 		Name:        "dup-site",
 		Type:        store.SiteTypeRedirect,
 		Domain:      "www.shop.api.test.local",
 		RedirectURL: "https://example.com",
 	}); err == nil {
-		t.Fatalf("expected domain conflict error")
+		t.Fatalf("expected domain+path conflict error")
 	}
+
+	// Same domain with DIFFERENT path_prefix MUST succeed and merge into ONE host Caddyfile!
+	subAPI, err := orch.CreateSite(ctx, agent, service.CreateSiteInput{
+		Name:        "shop-orders-v2",
+		Type:        store.SiteTypeProxy,
+		AppName:     "catalog",
+		Domain:      "shop.api.test.local",
+		PathPrefix:  "/api/v2/orders",
+		StripPrefix: true,
+		CORSEnabled: true,
+	})
+	if err != nil {
+		t.Fatalf("expected shared domain with distinct path_prefix to succeed: %v", err)
+	}
+	subDocs, err := orch.CreateSite(ctx, agent, service.CreateSiteInput{
+		Name:        "shop-docs",
+		Type:        store.SiteTypeStatic,
+		Domain:      "shop.api.test.local",
+		PathPrefix:  "/docs",
+		StripPrefix: true,
+	})
+	if err != nil {
+		t.Fatalf("expected shared domain /docs static site to succeed: %v", err)
+	}
+	// Verify longest prefix (/api/v2/orders) precedes /docs which precedes root handle {}
+	mergedBytes, err := os.ReadFile(filepath.Join(cfg.CaddySitesDir(), "shop.api.test.local.caddy"))
+	if err != nil {
+		t.Fatalf("read merged host caddyfile: %v", err)
+	}
+	merged := string(mergedBytes)
+	idxOrders := strings.Index(merged, "path /api/v2/orders /api/v2/orders/*")
+	idxDocs := strings.Index(merged, "path /docs /docs/*")
+	idxRoot := strings.Index(merged, "\thandle {\n")
+	if idxOrders < 0 || idxDocs < 0 || idxRoot < 0 || !(idxOrders < idxDocs && idxDocs < idxRoot) {
+		t.Fatalf("expected longest-prefix ordering (/api/v2/orders -> /docs -> root), got:\n%s", merged)
+	}
+	if !strings.Contains(merged, "uri strip_prefix /api/v2/orders") || !strings.Contains(subDocs.CaddyConf, "uri strip_prefix /docs") {
+		t.Fatalf("expected strip_prefix directives in merged Caddyfile:\n%s", merged)
+	}
+	_ = subAPI
 
 	// 3. Create static site & upload a ZIP archive (with top-level dist/ stripped automatically)
 	staticRes, err := orch.CreateSite(ctx, agent, service.CreateSiteInput{
@@ -137,7 +181,7 @@ func TestWebsiteManagementLifecycle(t *testing.T) {
 	if _, err := orch.UpdateSite(ctx, agent, "old-portal", service.UpdateSiteInput{Enabled: &disabled}); err != nil {
 		t.Fatalf("disable site: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(cfg.CaddySitesDir(), "old-portal.caddy")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(cfg.CaddySitesDir(), "old.api.test.local.caddy")); !os.IsNotExist(err) {
 		t.Fatalf("expected disabled site .caddy file to be removed")
 	}
 

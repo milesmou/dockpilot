@@ -103,25 +103,32 @@ export default function SitesView({ client, sites, apps, baseDomain, onRefresh, 
         onChange={handleFileChange}
       />
 
-      <div className="card-header" style={{ marginBottom: 14 }}>
+      <div className="card-header" style={{ marginBottom: 16 }}>
         <div style={{ fontSize: 13, color: 'var(--muted)' }}>
-          统一管理反向代理、静态网站与域名跳转，基于 Caddy 自动签发/续期 HTTPS 证书并支持预检防崩。
+          共 <strong style={{ color: 'var(--text)' }}>{sites.length}</strong> 个网站（支持反代代理、静态网站 ZIP 部署、域名跳转与自动 HTTPS 续期）
         </div>
-        <button className="btn btn-primary" onClick={() => setShowCreate(true)}>
+        <button className="btn btn-sm btn-primary" onClick={() => setShowCreate(true)}>
           <Plus size={14} /> 新建网站
         </button>
       </div>
 
       {sites.length === 0 ? (
-        <div className="card" style={{ textAlign: 'center', padding: 42 }}>
-          <p style={{ color: 'var(--muted)', marginBottom: 14 }}>暂无配置网站（创建 Docker 应用时会自动生成对应反代站点）</p>
+        <div className="empty-state">
+          <div className="empty-icon"><Globe size={22} /></div>
+          <h3 className="empty-title">暂无配置网站</h3>
+          <p className="empty-desc">
+            创建 Docker 应用时会自动生成对应的反向代理网站；你也可以在此新建静态网站、多域名反代或 301/302 跳转。
+          </p>
           <button className="btn btn-primary" onClick={() => setShowCreate(true)}>
             <Plus size={14} /> 创建第一个网站
           </button>
         </div>
       ) : (
         <div className="app-list">
-          {sites.map(({ site, tls }) => (
+          {sites.map(({ site, tls, shared_domain_count }) => {
+            const pathPrefix = site.path_prefix && site.path_prefix !== '/' ? site.path_prefix : '';
+            const fullURL = `${site.auto_https ? 'https' : 'http'}://${site.domain}${pathPrefix}`;
+            return (
             <div className="app-row" key={site.id} style={{ opacity: site.enabled ? 1 : 0.65 }}>
               <div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -130,6 +137,14 @@ export default function SitesView({ client, sites, apps, baseDomain, onRefresh, 
                     {site.enabled ? '运行中' : '已停用'}
                   </span>
                   <TypeBadge type={site.type} />
+                  {pathPrefix && (
+                    <span className="badge badge-blue mono">
+                      路径 {pathPrefix}{site.strip_prefix ? ' · 去前缀' : ''}
+                    </span>
+                  )}
+                  {(shared_domain_count || 0) > 1 && (
+                    <span className="badge badge-gray">共用域名 ({shared_domain_count})</span>
+                  )}
                   {site.auto_https ? (
                     tls?.valid ? (
                       <span className={`badge ${tls.days_remaining < 14 ? 'badge-amber' : 'badge-green'}`}>
@@ -153,13 +168,13 @@ export default function SitesView({ client, sites, apps, baseDomain, onRefresh, 
 
                 <div className="app-meta">
                   <a
-                    href={`${site.auto_https ? 'https' : 'http'}://${site.domain}`}
+                    href={fullURL}
                     target="_blank"
                     rel="noreferrer"
                     className="mono"
                   >
                     <Globe size={12} style={{ verticalAlign: -1, marginRight: 4 }} />
-                    {site.auto_https ? 'https' : 'http'}://{site.domain}
+                    {fullURL}
                   </a>
                   {site.aliases && site.aliases.length > 0 && (
                     <span className="mono">+{site.aliases.length} 别名 ({site.aliases.join(', ')})</span>
@@ -204,7 +219,8 @@ export default function SitesView({ client, sites, apps, baseDomain, onRefresh, 
                 </button>
               </div>
             </div>
-          ))}
+            );
+          })}
         </div>
       )}
 
@@ -307,6 +323,8 @@ function SiteFormModal({
   const [type, setType] = useState<SiteType>(initial?.type || 'proxy');
   const [domain, setDomain] = useState(initial?.domain || '');
   const [aliasesText, setAliasesText] = useState((initial?.aliases || []).join(', '));
+  const [pathPrefix, setPathPrefix] = useState(initial?.path_prefix || '/');
+  const [stripPrefix, setStripPrefix] = useState(initial ? initial.strip_prefix : false);
   const [appName, setAppName] = useState(initial?.app_name || '');
   const [upstream, setUpstream] = useState(initial?.upstream || '');
   const [healthPath, setHealthPath] = useState(initial?.health_path || '/health');
@@ -338,6 +356,8 @@ function SiteFormModal({
         type,
         domain: domain.trim(),
         aliases,
+        path_prefix: pathPrefix.trim() || '/',
+        strip_prefix: stripPrefix,
         auto_https: autoHTTPS,
         enable_gzip: enableGzip,
         spa_fallback: spaFallback,
@@ -411,6 +431,18 @@ function SiteFormModal({
               />
             </div>
             <div className="field">
+              <label>路径前缀（填不同路径如 /api/orders 可共用同一域名）</label>
+              <input
+                className="input mono"
+                placeholder="/ 或 /api/orders 或 /docs"
+                value={pathPrefix}
+                onChange={(e) => setPathPrefix(e.target.value)}
+              />
+            </div>
+          </div>
+
+          <div className="form-grid">
+            <div className="field">
               <label>附加域名别名（逗号分隔，自动签发 HTTPS）</label>
               <input
                 className="input mono"
@@ -418,6 +450,17 @@ function SiteFormModal({
                 value={aliasesText}
                 onChange={(e) => setAliasesText(e.target.value)}
               />
+            </div>
+            <div className="field" style={{ display: 'flex', alignItems: 'flex-end', paddingBottom: 8 }}>
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: 'var(--text)', margin: 0 }}>
+                <input
+                  type="checkbox"
+                  checked={stripPrefix}
+                  disabled={!pathPrefix.trim() || pathPrefix.trim() === '/'}
+                  onChange={(e) => setStripPrefix(e.target.checked)}
+                />
+                转发/伺服前自动去掉路径前缀（strip_prefix）
+              </label>
             </div>
           </div>
 
