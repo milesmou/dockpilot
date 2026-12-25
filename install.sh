@@ -2,9 +2,15 @@
 set -euo pipefail
 
 # ==============================================================================
-# DockPilot One-Click Installer (Linux amd64 / arm64)
-# Supports interactive mode, silent env-var mode, China Docker mirrors,
-# GitHub Releases (public or private via GITHUB_TOKEN), custom URL, or local bin.
+# DockPilot Multi-Distro One-Click Installer (Linux amd64 / arm64)
+# Supported distros:
+#   - Ubuntu / Debian / Kali / Mint / Raspbian (apt + systemd)
+#   - CentOS / Rocky / AlmaLinux / RHEL / Fedora (dnf/yum + systemd)
+#   - Alibaba Cloud Linux 2/3 / AnolisOS / Tencent OpenCloudOS 8/9 /
+#     TencentOS / Huawei openEuler / Kylin / UOS (dnf/yum + systemd)
+#   - openSUSE / SLES (zypper + systemd)
+#   - Arch Linux / Manjaro (pacman + systemd)
+#   - Alpine Linux (apk + OpenRC)
 # ==============================================================================
 
 REPO="${DOCKPILOT_REPO:-milesmou/dockpilot}"
@@ -17,7 +23,8 @@ NON_INTERACTIVE="${DOCKPILOT_NON_INTERACTIVE:-0}"
 INSTALL_BIN="/usr/local/bin/dockpilot"
 DPCTL_BIN="/usr/local/bin/dpctl"
 ENV_FILE="/etc/dockpilot.env"
-SERVICE_FILE="/etc/systemd/system/dockpilot.service"
+SYSTEMD_UNIT="/etc/systemd/system/dockpilot.service"
+OPENRC_INIT="/etc/init.d/dockpilot"
 
 # Colors
 C_RESET='\033[0m'
@@ -34,23 +41,23 @@ fatal() { echo -e "${C_RED}[ERROR]${C_RESET} $*" >&2; exit 1; }
 
 usage() {
   cat <<'EOF'
-DockPilot One-Click Installer
+DockPilot Multi-Distro One-Click Installer
 
 Usage:
   bash install.sh [options]
 
 Options:
-  --local-bin <path>    Install from an already-uploaded local Linux binary (offline/private friendly)
-  --binary-url <url>    Download binary from a custom direct URL (e.g. Aliyun OSS / R2 / internal server)
-  --version <tag>       Release tag to download from GitHub Releases (default: latest)
+  --local-bin <path>    Install from a local Linux binary (offline/private friendly)
+  --binary-url <url>    Download binary from a custom direct URL (e.g. Aliyun OSS / R2)
+  --version <tag>       GitHub Release tag to install (default: latest)
   --no-proxy            Disable China GitHub download proxy
-  --yes                 Non-interactive mode (use defaults or DOCKPILOT_* env vars)
+  --yes, -y             Non-interactive mode (use defaults or DOCKPILOT_* env vars)
   -h, --help            Show this help
 
 Environment overrides:
   DOCKPILOT_PORT, DOCKPILOT_DATA_DIR, DOCKPILOT_BASE_DOMAIN, DOCKPILOT_PUBLIC_URL,
   DOCKPILOT_ADMIN_TOKEN, DOCKPILOT_AGENT_TOKEN, DOCKPILOT_FEISHU_WEBHOOK,
-  DOCKPILOT_FEISHU_SECRET, GITHUB_TOKEN (for private GitHub repo releases)
+  DOCKPILOT_FEISHU_SECRET, GITHUB_TOKEN
 EOF
 }
 
@@ -62,7 +69,7 @@ while [[ $# -gt 0 ]]; do
     --no-proxy)    GH_PROXY=""; shift ;;
     --yes|-y)      NON_INTERACTIVE="1"; shift ;;
     -h|--help)     usage; exit 0 ;;
-    *)             fatal "Unknown option: $1 (use --help)" ;;
+    *)             fatal "未知参数: $1 (使用 --help 查看帮助)" ;;
   esac
 done
 
@@ -72,17 +79,152 @@ require_root() {
   fi
 }
 
-detect_arch() {
-  local raw
-  raw="$(uname -m)"
-  case "$raw" in
-    x86_64|amd64)   ARCH="amd64" ;;
-    aarch64|arm64)  ARCH="arm64" ;;
-    *)              fatal "暂不支持的 CPU 架构: ${raw} (仅支持 amd64 / arm64)" ;;
-  esac
+detect_system() {
   if [[ "$(uname -s)" != "Linux" ]]; then
     fatal "本一键脚本仅适用于 Linux 服务器"
   fi
+
+  local raw_arch
+  raw_arch="$(uname -m)"
+  case "$raw_arch" in
+    x86_64|amd64)   ARCH="amd64" ;;
+    aarch64|arm64)  ARCH="arm64" ;;
+    *)              fatal "暂不支持的 CPU 架构: ${raw_arch} (仅支持 amd64 / arm64)" ;;
+  esac
+
+  OS_ID="unknown"
+  OS_ID_LIKE=""
+  OS_VERSION_ID=""
+  OS_CODENAME=""
+  OS_PRETTY="Linux"
+
+  if [[ -f /etc/os-release ]]; then
+    # shellcheck disable=SC1091
+    source /etc/os-release
+    OS_ID="$(echo "${ID:-unknown}" | tr '[:upper:]' '[:lower:]')"
+    OS_ID_LIKE="$(echo "${ID_LIKE:-}" | tr '[:upper:]' '[:lower:]')"
+    OS_VERSION_ID="${VERSION_ID:-}"
+    OS_CODENAME="${VERSION_CODENAME:-${UBUNTU_CODENAME:-}}"
+    OS_PRETTY="${PRETTY_NAME:-$OS_ID $OS_VERSION_ID}"
+  fi
+
+  case "$OS_ID" in
+    ubuntu|debian|kali|linuxmint|raspbian|deepin)
+      OS_FAMILY="debian"
+      ;;
+    centos|rhel|rocky|almalinux|fedora|alinux|anolis|opencloudos|tencentos|tlinux|openeuler|kylin|uos|ol)
+      OS_FAMILY="rhel"
+      ;;
+    opensuse*|sles|suse)
+      OS_FAMILY="suse"
+      ;;
+    arch|manjaro|endeavouros)
+      OS_FAMILY="arch"
+      ;;
+    alpine)
+      OS_FAMILY="alpine"
+      ;;
+    *)
+      if [[ "$OS_ID_LIKE" == *"debian"* || "$OS_ID_LIKE" == *"ubuntu"* ]]; then
+        OS_FAMILY="debian"
+      elif [[ "$OS_ID_LIKE" == *"rhel"* || "$OS_ID_LIKE" == *"centos"* || "$OS_ID_LIKE" == *"fedora"* ]]; then
+        OS_FAMILY="rhel"
+      elif [[ "$OS_ID_LIKE" == *"suse"* ]]; then
+        OS_FAMILY="suse"
+      elif [[ "$OS_ID_LIKE" == *"arch"* ]]; then
+        OS_FAMILY="arch"
+      else
+        OS_FAMILY="unknown"
+      fi
+      ;;
+  esac
+
+  if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
+    INIT_SYS="systemd"
+  elif command -v rc-service >/dev/null 2>&1; then
+    INIT_SYS="openrc"
+  else
+    INIT_SYS="unknown"
+    fatal "未检测到 systemd 或 OpenRC 服务管理器（不支持在无 init 系统的容器内直接安装）"
+  fi
+
+  ok "识别系统: ${OS_PRETTY} (${OS_FAMILY} / ${ARCH} / ${INIT_SYS})"
+}
+
+svc_enable_start() {
+  local svc="$1"
+  if [[ "$INIT_SYS" == "systemd" ]]; then
+    systemctl daemon-reload >/dev/null 2>&1 || true
+    systemctl enable --now "$svc"
+  else
+    rc-update add "$svc" default >/dev/null 2>&1 || true
+    rc-service "$svc" restart || rc-service "$svc" start
+  fi
+}
+
+svc_restart() {
+  local svc="$1"
+  if [[ "$INIT_SYS" == "systemd" ]]; then
+    systemctl daemon-reload >/dev/null 2>&1 || true
+    systemctl restart "$svc"
+  else
+    rc-service "$svc" restart
+  fi
+}
+
+svc_stop() {
+  local svc="$1"
+  if [[ "$INIT_SYS" == "systemd" ]]; then
+    systemctl stop "$svc" >/dev/null 2>&1 || true
+  else
+    rc-service "$svc" stop >/dev/null 2>&1 || true
+  fi
+}
+
+svc_is_active() {
+  local svc="$1"
+  if [[ "$INIT_SYS" == "systemd" ]]; then
+    systemctl is-active --quiet "$svc"
+  else
+    rc-service "$svc" status >/dev/null 2>&1
+  fi
+}
+
+ensure_base_tools() {
+  local need_install=0
+  for cmd in curl openssl; do
+    if ! command -v "$cmd" >/dev/null 2>&1; then
+      need_install=1
+    fi
+  done
+  if [[ "$need_install" -eq 0 ]]; then
+    return
+  fi
+
+  info "正在补充基础依赖 (curl / openssl / ca-certificates)..."
+  case "$OS_FAMILY" in
+    debian)
+      apt-get update -qq
+      apt-get install -y -qq curl openssl ca-certificates gnupg >/dev/null
+      ;;
+    rhel)
+      local pkg="yum"
+      command -v dnf >/dev/null 2>&1 && pkg="dnf"
+      "$pkg" install -y -q curl openssl ca-certificates >/dev/null
+      ;;
+    suse)
+      zypper --non-interactive install -y curl openssl ca-certificates >/dev/null
+      ;;
+    arch)
+      pacman -Sy --noconfirm --needed curl openssl ca-certificates >/dev/null
+      ;;
+    alpine)
+      apk add --no-cache curl openssl ca-certificates bash >/dev/null
+      ;;
+    *)
+      fatal "缺少 curl 或 openssl，请手动安装后重新运行脚本"
+      ;;
+  esac
 }
 
 gen_token() {
@@ -122,20 +264,90 @@ prompt_val() {
   fi
 }
 
-install_docker_if_needed() {
-  if command -v docker >/dev/null 2>&1; then
-    ok "检测到已安装 Docker: $(docker --version)"
+install_docker_debian() {
+  local deb_id="debian"
+  [[ "$OS_ID" == "ubuntu" ]] && deb_id="ubuntu"
+  local codename="$OS_CODENAME"
+  if [[ -z "$codename" ]] && command -v lsb_release >/dev/null 2>&1; then
+    codename="$(lsb_release -cs)"
+  fi
+  if [[ -z "$codename" ]]; then
+    [[ "$deb_id" == "ubuntu" ]] && codename="jammy" || codename="bookworm"
+  fi
+
+  info "使用阿里云 Docker-CE APT 源安装 Docker (${deb_id}/${codename})..."
+  apt-get update -qq
+  apt-get install -y -qq ca-certificates curl gnupg >/dev/null
+  install -m 0755 -d /etc/apt/keyrings
+  curl -fsSL "https://mirrors.aliyun.com/docker-ce/linux/${deb_id}/gpg" | gpg --dearmor --yes -o /etc/apt/keyrings/docker.gpg
+  chmod a+r /etc/apt/keyrings/docker.gpg
+
+  local dpkg_arch
+  dpkg_arch="$(dpkg --print-architecture)"
+  echo "deb [arch=${dpkg_arch} signed-by=/etc/apt/keyrings/docker.gpg] https://mirrors.aliyun.com/docker-ce/linux/${deb_id} ${codename} stable" \
+    > /etc/apt/sources.list.d/docker.list
+
+  if apt-get update -qq && apt-get install -y -qq docker-ce docker-ce-cli containerd.io docker-compose-plugin; then
+    return 0
+  fi
+
+  warn "阿里云 APT 源安装失败，回退官方脚本 (Aliyun 下载源)..."
+  curl -fsSL https://get.docker.com | DOWNLOAD_URL="https://mirrors.aliyun.com/docker-ce" sh
+}
+
+install_docker_rhel() {
+  local pkg="yum"
+  command -v dnf >/dev/null 2>&1 && pkg="dnf"
+
+  local repo_url="https://mirrors.aliyun.com/docker-ce/linux/centos/docker-ce.repo"
+  [[ "$OS_ID" == "fedora" ]] && repo_url="https://mirrors.aliyun.com/docker-ce/linux/fedora/docker-ce.repo"
+
+  info "使用阿里云 Docker-CE RPM 源安装 Docker (${OS_ID} / ${pkg})..."
+  curl -fsSL "$repo_url" -o /etc/yum.repos.d/docker-ce.repo
+
+  # Fix $releasever for China cloud & derivative distros (Alibaba Cloud Linux, OpenCloudOS, AnolisOS, openEuler, etc.)
+  case "$OS_ID" in
+    alinux|anolis|openeuler|kylin|uos|tencentos|tlinux)
+      sed -i 's/\$releasever/8/g' /etc/yum.repos.d/docker-ce.repo
+      ;;
+    opencloudos)
+      local major="${OS_VERSION_ID%%.*}"
+      if [[ "$major" == "9" ]]; then
+        sed -i 's/\$releasever/9/g' /etc/yum.repos.d/docker-ce.repo
+      else
+        sed -i 's/\$releasever/8/g' /etc/yum.repos.d/docker-ce.repo
+      fi
+      ;;
+  esac
+
+  "$pkg" makecache -q >/dev/null 2>&1 || true
+  if [[ "$pkg" == "dnf" ]]; then
+    dnf install -y --allowerasing docker-ce docker-ce-cli containerd.io docker-compose-plugin
   else
-    info "未检测到 Docker，正在使用中国大陆镜像源自动安装 Docker Engine..."
-    if command -v curl >/dev/null 2>&1; then
-      curl -fsSL https://get.docker.com | DOWNLOAD_URL="https://mirrors.aliyun.com/docker-ce" sh || \
-      curl -fsSL https://mirrors.aliyun.com/docker-ce/linux/ubuntu/gpg >/dev/null 2>&1 || true
-    else
-      fatal "请先安装 curl (apt install -y curl 或 yum install -y curl)"
-    fi
-    command -v docker >/dev/null 2>&1 || fatal "Docker 自动安装失败，请先手动安装 Docker 后重跑本脚本"
-    systemctl enable --now docker >/dev/null 2>&1 || true
-    ok "Docker 安装完成"
+    yum install -y docker-ce docker-ce-cli containerd.io docker-compose-plugin
+  fi
+}
+
+install_docker_if_needed() {
+  if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
+    ok "检测到已安装 Docker & Compose: $(docker --version)"
+  else
+    info "正在为 ${OS_PRETTY} 自动安装 Docker Engine & Compose 插件..."
+    case "$OS_FAMILY" in
+      debian) install_docker_debian ;;
+      rhel)   install_docker_rhel ;;
+      suse)   zypper --non-interactive install -y docker docker-compose ;;
+      arch)   pacman -Sy --noconfirm --needed docker docker-compose ;;
+      alpine) apk add --no-cache docker docker-cli-compose ;;
+      *)
+        warn "未识别发行版 ${OS_ID}，尝试使用通用 Docker 安装脚本..."
+        curl -fsSL https://get.docker.com | DOWNLOAD_URL="https://mirrors.aliyun.com/docker-ce" sh
+        ;;
+    esac
+
+    command -v docker >/dev/null 2>&1 || fatal "Docker 安装失败，请手动安装 Docker 与 docker-compose-plugin 后重新运行本脚本"
+    svc_enable_start docker
+    ok "Docker 安装并启动成功: $(docker --version)"
   fi
 
   # Configure mainland China registry-mirrors if daemon.json not present
@@ -151,45 +363,58 @@ install_docker_if_needed() {
   ]
 }
 EOF
-    systemctl daemon-reload >/dev/null 2>&1 || true
-    systemctl restart docker >/dev/null 2>&1 || true
+    svc_restart docker || true
     ok "Docker 大陆加速源配置已生效"
   else
-    info "保留已有 /etc/docker/daemon.json 配置（DockPilot 运行时也会自动优先走大陆加速源）"
+    info "保留已有 /etc/docker/daemon.json（DockPilot 拉取镜像时仍会自动优先走大陆加速源）"
   fi
+}
+
+check_port_conflicts() {
+  local check_cmd=""
+  if command -v ss >/dev/null 2>&1; then
+    check_cmd="ss -tlnp"
+  elif command -v netstat >/dev/null 2>&1; then
+    check_cmd="netstat -tlnp"
+  else
+    return
+  fi
+  for p in 80 443 "$PORT"; do
+    local line
+    line="$($check_cmd 2>/dev/null | grep -E "[:.]${p}[[:space:]]" | grep -v "dockpilot" | grep -v "docker-proxy" | head -n1 || true)"
+    if [[ -n "$line" ]]; then
+      warn "端口 ${p} 似乎已被宿主机其他进程占用: ${line}"
+    fi
+  done
 }
 
 download_binary() {
   local tmp_bin="/tmp/dockpilot-install-${ARCH}"
   rm -f "$tmp_bin"
 
-  # 1. Local binary path (best for private repos or offline transfer)
   if [[ -n "$LOCAL_BIN" ]]; then
-    [[ -f "$LOCAL_BIN" ]] || fatal "指定的本地二进制文件不存在: ${LOCAL_BIN}"
+    [[ -f "$LOCAL_BIN" ]] || fatal "指定的本地二进制不存在: ${LOCAL_BIN}"
     info "使用本地二进制安装: ${LOCAL_BIN}"
     cp "$LOCAL_BIN" "$tmp_bin"
   elif [[ -n "$BINARY_URL" ]]; then
     info "正在从自定义地址下载 DockPilot: ${BINARY_URL}"
     curl -fL --progress-bar "$BINARY_URL" -o "$tmp_bin" || fatal "下载失败: ${BINARY_URL}"
   else
-    # 2. GitHub Releases download (supports GITHUB_TOKEN for private repos or China proxy for public)
     local asset_name="dockpilot-linux-${ARCH}"
     if [[ -n "${GITHUB_TOKEN:-}" ]]; then
-      info "检测到 GITHUB_TOKEN，正在通过 GitHub API 拉取私有仓库 Release (${REPO}@${VERSION})..."
+      info "通过 GitHub API 拉取 Release (${REPO}@${VERSION})..."
       local api_url="https://api.github.com/repos/${REPO}/releases/latest"
-      if [[ "$VERSION" != "latest" ]]; then
-        api_url="https://api.github.com/repos/${REPO}/releases/tags/${VERSION}"
-      fi
+      [[ "$VERSION" != "latest" ]] && api_url="https://api.github.com/repos/${REPO}/releases/tags/${VERSION}"
       local release_json asset_id
       release_json="$(curl -fsSL -H "Authorization: Bearer ${GITHUB_TOKEN}" -H "Accept: application/vnd.github+json" "$api_url")" \
-        || fatal "无法获取 GitHub Release，请确认已发布 Release 且 GITHUB_TOKEN 具有 repo 权限，或使用 --local-bin / --binary-url"
+        || fatal "获取 GitHub Release 失败，请检查 GITHUB_TOKEN 或改用 --local-bin / --binary-url"
       asset_id="$(echo "$release_json" | grep -B3 "\"name\": \"${asset_name}\"" | grep '"id":' | head -n1 | tr -dc '0-9' || true)"
       [[ -n "$asset_id" ]] || fatal "Release 中未找到资产 ${asset_name}"
       curl -fL --progress-bar \
         -H "Authorization: Bearer ${GITHUB_TOKEN}" \
         -H "Accept: application/octet-stream" \
         "https://api.github.com/repos/${REPO}/releases/assets/${asset_id}" \
-        -o "$tmp_bin" || fatal "下载私有 Release 资产失败"
+        -o "$tmp_bin" || fatal "下载 Release 资产失败"
     else
       local raw_url
       if [[ "$VERSION" == "latest" ]]; then
@@ -202,16 +427,16 @@ download_binary() {
       if ! curl -fL --progress-bar "$target_url" -o "$tmp_bin"; then
         if [[ -n "$GH_PROXY" ]]; then
           warn "代理下载失败，尝试直连 GitHub..."
-          curl -fL --progress-bar "$raw_url" -o "$tmp_bin" || fatal "下载失败。若仓库为私有库，请传入 GITHUB_TOKEN，或使用 --local-bin / --binary-url"
+          curl -fL --progress-bar "$raw_url" -o "$tmp_bin" || fatal "下载失败，可使用 --local-bin 或 --binary-url 安装"
         else
-          fatal "下载失败。若仓库为私有库，请传入 GITHUB_TOKEN，或使用 --local-bin / --binary-url"
+          fatal "下载失败，可使用 --local-bin 或 --binary-url 安装"
         fi
       fi
     fi
   fi
 
   chmod +x "$tmp_bin"
-  systemctl stop dockpilot >/dev/null 2>&1 || true
+  svc_stop dockpilot
   mv -f "$tmp_bin" "$INSTALL_BIN"
   ok "DockPilot 二进制已安装到 ${INSTALL_BIN}"
 }
@@ -282,20 +507,20 @@ EOF
       fi
     done
     if [[ "$pulled" -eq 0 ]]; then
-      docker pull caddy:2.9-alpine || warn "拉取 Caddy 镜像失败，请检查网络或 80/443 端口占用后手动执行 docker compose up -d"
+      docker pull caddy:2.9-alpine || warn "拉取 Caddy 镜像失败，请检查网络后手动执行 dpctl restart"
     fi
   fi
 
   if docker compose -f "${DATA_DIR}/caddy/docker-compose.yml" up -d; then
     ok "Caddy 反向代理容器 (dockpilot-caddy) 已启动"
   else
-    warn "dockpilot-caddy 启动失败（常见原因：宿主机 80/443 端口被旧 Nginx 占用）。停掉旧服务后执行 dpctl restart 即可。"
+    warn "dockpilot-caddy 启动失败（常见原因：宿主机 80/443 端口被旧 Nginx 占用）。释放端口后执行 dpctl restart 即可。"
   fi
 }
 
 write_env_and_service() {
   if [[ -f "$ENV_FILE" ]]; then
-    warn "检测到已有配置文件 ${ENV_FILE}，保留原配置（跳过覆盖 Token）"
+    warn "检测到已有配置文件 ${ENV_FILE}，保留原配置（不覆盖 Token）"
     # shellcheck disable=SC1090
     source "$ENV_FILE"
     PORT="${DOCKPILOT_ADDR##*:}"
@@ -327,7 +552,8 @@ EOF
     ok "配置文件已写入 ${ENV_FILE} (权限 600)"
   fi
 
-  cat > "$SERVICE_FILE" <<EOF
+  if [[ "$INIT_SYS" == "systemd" ]]; then
+    cat > "$SYSTEMD_UNIT" <<EOF
 [Unit]
 Description=DockPilot - Lightweight Agent-Friendly Docker Control Plane
 After=network-online.target docker.service
@@ -346,14 +572,45 @@ LimitNOFILE=65536
 [Install]
 WantedBy=multi-user.target
 EOF
-
-  systemctl daemon-reload
-  systemctl enable --now dockpilot
-  sleep 1
-  if systemctl is-active --quiet dockpilot; then
-    ok "DockPilot 服务已启动并设置开机自启"
   else
-    journalctl -u dockpilot -n 20 --no-pager || true
+    # Alpine / OpenRC service script
+    cat > "$OPENRC_INIT" <<EOF
+#!/sbin/openrc-run
+
+name="dockpilot"
+description="DockPilot - Lightweight Agent-Friendly Docker Control Plane"
+command="${INSTALL_BIN}"
+directory="${DATA_DIR}"
+command_background="yes"
+pidfile="/run/dockpilot.pid"
+output_log="/var/log/dockpilot.log"
+error_log="/var/log/dockpilot.log"
+
+depend() {
+	need net docker
+}
+
+start_pre() {
+	if [ -f "${ENV_FILE}" ]; then
+		set -a
+		. "${ENV_FILE}"
+		set +a
+	fi
+}
+EOF
+    chmod +x "$OPENRC_INIT"
+  fi
+
+  svc_enable_start dockpilot
+  sleep 1
+  if svc_is_active dockpilot; then
+    ok "DockPilot 服务已启动并设置开机自启 (${INIT_SYS})"
+  else
+    if [[ "$INIT_SYS" == "systemd" ]]; then
+      journalctl -u dockpilot -n 20 --no-pager || true
+    else
+      tail -n 30 /var/log/dockpilot.log 2>/dev/null || true
+    fi
     fatal "DockPilot 启动失败，请查看上方日志"
   fi
 }
@@ -365,6 +622,10 @@ set -euo pipefail
 
 ENV_FILE="/etc/dockpilot.env"
 SERVICE_NAME="dockpilot"
+REPO="${DOCKPILOT_REPO:-milesmou/dockpilot}"
+GH_PROXY="${DOCKPILOT_GH_PROXY:-https://ghfast.top/}"
+
+is_systemd() { command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; }
 
 load_env() {
   if [[ -f "$ENV_FILE" ]]; then
@@ -373,11 +634,20 @@ load_env() {
   fi
 }
 
+svc_do() {
+  local action="$1"
+  if is_systemd; then
+    systemctl "$action" "$SERVICE_NAME"
+  else
+    rc-service "$SERVICE_NAME" "$action"
+  fi
+}
+
 cmd_info() {
   load_env
   local port="${DOCKPILOT_ADDR##*:}"
   local ip
-  ip="$(curl -4 -fsSL --max-time 2 https://api.ipify.org 2>/dev/null || hostname -I | awk '{print $1}')"
+  ip="$(curl -4 -fsSL --max-time 2 https://api.ipify.org 2>/dev/null || hostname -I 2>/dev/null | awk '{print $1}')"
   cat <<EOF
 ============================================================
   DockPilot 面板信息
@@ -394,10 +664,23 @@ EOF
 
 cmd_status() {
   echo "==> DockPilot Service:"
-  systemctl status "$SERVICE_NAME" --no-pager -l | head -n 15 || true
+  if is_systemd; then
+    systemctl status "$SERVICE_NAME" --no-pager -l | head -n 15 || true
+  else
+    rc-service "$SERVICE_NAME" status || true
+  fi
   echo ""
   echo "==> Caddy Reverse Proxy:"
   docker ps -a --filter "name=dockpilot-caddy" --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}" || true
+}
+
+cmd_logs() {
+  local lines="${1:-100}"
+  if is_systemd; then
+    journalctl -u "$SERVICE_NAME" -f -n "$lines"
+  else
+    tail -f -n "$lines" /var/log/dockpilot.log
+  fi
 }
 
 cmd_reset_token() {
@@ -416,17 +699,45 @@ cmd_reset_token() {
   else
     echo "用法: dpctl reset-token [admin|agent]" >&2; exit 1
   fi
-  systemctl restart "$SERVICE_NAME"
+  svc_do restart
   echo "已重置 ${target} token 并重启服务：${new_tok}"
+}
+
+cmd_upgrade() {
+  local ver="${1:-latest}"
+  local arch="amd64"
+  case "$(uname -m)" in
+    aarch64|arm64) arch="arm64" ;;
+  esac
+  local asset="dockpilot-linux-${arch}"
+  local raw_url="https://github.com/${REPO}/releases/latest/download/${asset}"
+  [[ "$ver" != "latest" ]] && raw_url="https://github.com/${REPO}/releases/download/${ver}/${asset}"
+  local tmp="/tmp/dockpilot-upgrade-${arch}"
+  echo "正在下载新版 DockPilot (${ver}/${arch})..."
+  if ! curl -fL --progress-bar "${GH_PROXY}${raw_url}" -o "$tmp"; then
+    curl -fL --progress-bar "$raw_url" -o "$tmp"
+  fi
+  chmod +x "$tmp"
+  svc_do stop || true
+  mv -f "$tmp" /usr/local/bin/dockpilot
+  svc_do start
+  echo "DockPilot 升级完成（线上业务容器与 Caddy 全程未中断）！"
 }
 
 cmd_uninstall() {
   load_env
   local purge="${1:-}"
   echo "正在停止并移除 DockPilot 服务..."
-  systemctl disable --now "$SERVICE_NAME" >/dev/null 2>&1 || true
-  rm -f /etc/systemd/system/dockpilot.service /usr/local/bin/dockpilot
-  systemctl daemon-reload
+  if is_systemd; then
+    systemctl disable --now "$SERVICE_NAME" >/dev/null 2>&1 || true
+    rm -f /etc/systemd/system/dockpilot.service
+    systemctl daemon-reload
+  else
+    rc-service "$SERVICE_NAME" stop >/dev/null 2>&1 || true
+    rc-update del "$SERVICE_NAME" default >/dev/null 2>&1 || true
+    rm -f /etc/init.d/dockpilot
+  fi
+  rm -f /usr/local/bin/dockpilot
   if [[ "$purge" == "--purge" ]]; then
     local data_dir="${DOCKPILOT_DATA_DIR:-/srv/dockpilot}"
     docker compose -f "${data_dir}/caddy/docker-compose.yml" down >/dev/null 2>&1 || true
@@ -441,24 +752,26 @@ cmd_uninstall() {
 case "${1:-help}" in
   info)        cmd_info ;;
   status)      cmd_status ;;
-  start)       systemctl start "$SERVICE_NAME" && echo "DockPilot started" ;;
-  stop)        systemctl stop "$SERVICE_NAME" && echo "DockPilot stopped" ;;
-  restart)     load_env; systemctl restart "$SERVICE_NAME"; docker compose -f "${DOCKPILOT_DATA_DIR:-/srv/dockpilot}/caddy/docker-compose.yml" up -d >/dev/null 2>&1 || true; echo "DockPilot & Caddy restarted" ;;
-  logs)        journalctl -u "$SERVICE_NAME" -f -n "${2:-100}" ;;
+  start)       svc_do start && echo "DockPilot started" ;;
+  stop)        svc_do stop && echo "DockPilot stopped" ;;
+  restart)     load_env; svc_do restart; docker compose -f "${DOCKPILOT_DATA_DIR:-/srv/dockpilot}/caddy/docker-compose.yml" up -d >/dev/null 2>&1 || true; echo "DockPilot & Caddy restarted" ;;
+  logs)        cmd_logs "${2:-100}" ;;
   reset-token) cmd_reset_token "${2:-admin}" ;;
+  upgrade)     cmd_upgrade "${2:-latest}" ;;
   uninstall)   cmd_uninstall "${2:-}" ;;
   *)
     cat <<'HELP'
 DockPilot 管理工具 (dpctl)
 
 常用命令:
-  dpctl info                  查看面板地址、AdminToken、AgentToken 与 MCP 端点
-  dpctl status                查看 DockPilot 与 Caddy 容器运行状态
-  dpctl restart               重启 DockPilot 与 Caddy
-  dpctl stop / start          停止 / 启动 DockPilot
-  dpctl logs [行数]           实时查看 DockPilot 日志
+  dpctl info                       查看面板地址、AdminToken、AgentToken 与 MCP 端点
+  dpctl status                     查看 DockPilot 与 Caddy 容器运行状态
+  dpctl restart                    重启 DockPilot 与 Caddy
+  dpctl stop / start               停止 / 启动 DockPilot
+  dpctl logs [行数]                实时查看 DockPilot 日志
   dpctl reset-token [admin|agent]  重置管理员或 Agent 令牌
-  dpctl uninstall [--purge]   卸载 DockPilot（默认保留业务数据，--purge 彻底清理）
+  dpctl upgrade [版本Tag]          在线平滑升级 DockPilot（不影响业务容器）
+  dpctl uninstall [--purge]        卸载 DockPilot（默认保留业务数据，--purge 彻底清理）
 HELP
     ;;
 esac
@@ -467,10 +780,20 @@ DPCTL_EOF
   ok "命令行管理工具 dpctl 已安装到 ${DPCTL_BIN}"
 }
 
+print_firewall_hint() {
+  if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -qi "active"; then
+    echo -e "  检测到 UFW 防火墙开启，可执行：${C_YELLOW}ufw allow 80,443,${PORT}/tcp${C_RESET}"
+  elif command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1; then
+    echo -e "  检测到 firewalld 开启，可执行：${C_YELLOW}firewall-cmd --permanent --add-port={80,443,${PORT}}/tcp && firewall-cmd --reload${C_RESET}"
+  else
+    echo -e "  请在云服务器安全组放行端口：${C_YELLOW}80 / 443 / ${PORT}${C_RESET}"
+  fi
+}
+
 print_summary() {
   echo ""
   echo -e "${C_GREEN}======================================================================${C_RESET}"
-  echo -e "${C_GREEN}  🎉 DockPilot 安装成功！${C_RESET}"
+  echo -e "${C_GREEN}  DockPilot 安装成功！(${OS_PRETTY} / ${ARCH})${C_RESET}"
   echo -e "${C_GREEN}======================================================================${C_RESET}"
   echo -e "  ${C_CYAN}面板访问地址${C_RESET} : http://${SERVER_IP}:${PORT}"
   echo -e "  ${C_CYAN}原生 MCP 端点${C_RESET}: ${PUBLIC_URL}/mcp"
@@ -479,16 +802,17 @@ print_summary() {
   echo -e "  ${C_YELLOW}AdminToken${C_RESET}   : ${ADMIN_TOKEN}"
   echo -e "  ${C_YELLOW}AgentToken${C_RESET}   : ${AGENT_TOKEN}"
   echo -e "${C_GREEN}----------------------------------------------------------------------${C_RESET}"
-  echo -e "  1. 请在云服务器安全组放行端口：${C_YELLOW}80 / 443 / ${PORT}${C_RESET}"
-  echo -e "  2. 在 DNS 控制台添加泛解析 A 记录：${C_CYAN}*.${BASE_DOMAIN} -> ${SERVER_IP}${C_RESET}"
-  echo -e "  3. 随时输入 ${C_GREEN}dpctl info${C_RESET} 查看令牌，输入 ${C_GREEN}dpctl${C_RESET} 查看全部运维命令"
+  print_firewall_hint
+  echo -e "  在 DNS 控制台添加泛解析 A 记录：${C_CYAN}*.${BASE_DOMAIN} -> ${SERVER_IP}${C_RESET}"
+  echo -e "  随时输入 ${C_GREEN}dpctl info${C_RESET} 查看令牌，输入 ${C_GREEN}dpctl upgrade${C_RESET} 平滑升级"
   echo -e "${C_GREEN}======================================================================${C_RESET}"
   echo ""
 }
 
 main() {
   require_root
-  detect_arch
+  detect_system
+  ensure_base_tools
 
   echo -e "${C_CYAN}"
   echo "  ____             _    ____  _ _       _   "
@@ -510,6 +834,7 @@ main() {
   AGENT_TOKEN="${DOCKPILOT_AGENT_TOKEN:-$(gen_token dp_agent)}"
 
   install_docker_if_needed
+  check_port_conflicts
   download_binary
   setup_caddy_and_dirs
   write_env_and_service

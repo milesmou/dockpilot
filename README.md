@@ -37,22 +37,23 @@ go run ./cmd/dockpilot --runtime mock --data-dir ./devdata --base-domain api.exa
 
 ## Production Linux One-Click Install（宝塔 / 1Panel 同款一键安装）
 
-支持 Ubuntu / Debian / CentOS / Rocky / Alma（`amd64` & `arm64`），自动检测并走国内源安装 Docker、写入大陆镜像加速源、拉起 Caddy 自动 HTTPS 容器、配置 systemd 开机自启并安装 `dpctl` 管理命令。
+全发行版自动适配（`amd64` & `arm64`），自动走阿里云源安装 Docker & Compose、写入大陆镜像加速源、拉起 Caddy 自动 HTTPS 容器、注册 `systemd` / `OpenRC` 开机自启并安装 `dpctl` 管理命令：
 
-### 方式 1：公开 Release 一键安装（推送 `v0.1.0` tag 后自动生成 Release）
+- **Debian 系**：Ubuntu / Debian / Kali / Linux Mint / Raspbian（`apt` + `systemd`）
+- **RHEL & 国产云系**：CentOS / Rocky / AlmaLinux / Fedora / **Alibaba Cloud Linux 2&3** / **AnolisOS** / **Tencent OpenCloudOS 8&9** / **TencentOS** / **Huawei openEuler**（`dnf`/`yum` + `systemd`）
+- **其他主流**：openSUSE / SLES（`zypper`）、Arch / Manjaro（`pacman`）、**Alpine Linux**（`apk` + `OpenRC`）
+
+### 方式 1：公开仓库一键安装（中国大陆推荐，自动走代理加速）
 ```bash
 curl -fsSL https://ghfast.top/https://raw.githubusercontent.com/milesmou/dockpilot/main/install.sh | sudo bash
 ```
 
-### 方式 2：私有仓库一键安装（携带 GitHub Token）
+**海外服务器直连安装：**
 ```bash
-export GITHUB_TOKEN="ghp_你的Token"
-curl -fsSL -H "Authorization: Bearer ${GITHUB_TOKEN}" \
-  https://api.github.com/repos/milesmou/dockpilot/contents/install.sh \
-  -H "Accept: application/vnd.github.raw" | sudo -E bash
+curl -fsSL https://raw.githubusercontent.com/milesmou/dockpilot/main/install.sh | sudo bash -s -- --no-proxy
 ```
 
-### 方式 3：本地二进制 / 阿里云 OSS 直链安装（不依赖 GitHub 网络）
+### 方式 2：本地二进制 / 阿里云 OSS 直链安装（不依赖 GitHub 网络）
 ```bash
 # 本地上传 dist/dockpilot-linux-amd64 和 install.sh 到服务器后执行：
 sudo bash install.sh --local-bin ./dockpilot-linux-amd64
@@ -68,6 +69,7 @@ dpctl status                # 查看 DockPilot 与 Caddy 状态
 dpctl restart               # 重启 DockPilot 与 Caddy
 dpctl logs                  # 实时查看日志
 dpctl reset-token admin     # 重置管理员或 agent 令牌
+dpctl upgrade               # 在线平滑升级 DockPilot（不影响线上容器）
 dpctl uninstall             # 卸载程序（默认保留 /srv/dockpilot 业务数据）
 ```
 
