@@ -6,10 +6,13 @@ import {
   Box,
   CheckCircle2,
   ClipboardCheck,
+  Clock,
   Copy,
   Cpu,
+  Database,
   Globe,
   HardDrive,
+  KeyRound,
   Layers,
   LogOut,
   Menu,
@@ -24,6 +27,7 @@ import {
   Stethoscope,
   Terminal,
   Trash2,
+  Webhook,
   X,
 } from 'lucide-react';
 import {
@@ -33,6 +37,10 @@ import {
   AppItem,
   ApprovalItem,
   AuditLogItem,
+  BackupConfig,
+  BackupRecordItem,
+  CronJobItem,
+  CronRunItem,
   DiagnosisReport,
   LocalImageItem,
   OverviewResp,
@@ -41,8 +49,10 @@ import {
 } from './api';
 import SitesView from './components/SitesView';
 import ImagesView from './components/ImagesView';
+import CronView from './components/CronView';
+import BackupsView from './components/BackupsView';
 
-type Tab = 'apps' | 'sites' | 'images' | 'approvals' | 'alerts' | 'audit' | 'settings';
+type Tab = 'apps' | 'sites' | 'images' | 'cron' | 'backups' | 'approvals' | 'alerts' | 'audit' | 'settings';
 
 const SAMPLE_COMPOSE = `services:
   api:
@@ -61,7 +71,7 @@ export default function App() {
 
   const [tab, setTab] = useState<Tab>(() => {
     const p = new URLSearchParams(window.location.search).get('tab');
-    if (p === 'sites' || p === 'images' || p === 'approvals' || p === 'alerts' || p === 'audit' || p === 'settings') return p;
+    if (p === 'sites' || p === 'images' || p === 'cron' || p === 'backups' || p === 'approvals' || p === 'alerts' || p === 'audit' || p === 'settings') return p;
     return 'apps';
   });
 
@@ -69,6 +79,10 @@ export default function App() {
   const [apps, setApps] = useState<AppItem[]>([]);
   const [sites, setSites] = useState<SiteListEntry[]>([]);
   const [images, setImages] = useState<LocalImageItem[]>([]);
+  const [cronJobs, setCronJobs] = useState<CronJobItem[]>([]);
+  const [cronRuns, setCronRuns] = useState<CronRunItem[]>([]);
+  const [backups, setBackups] = useState<BackupRecordItem[]>([]);
+  const [backupConfig, setBackupConfig] = useState<BackupConfig | null>(null);
   const [approvals, setApprovals] = useState<ApprovalItem[]>([]);
   const [alerts, setAlerts] = useState<AlertEventItem[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([]);
@@ -85,6 +99,7 @@ export default function App() {
   const [prefillImage, setPrefillImage] = useState<{ image: string; pullPolicy: PullPolicy } | null>(null);
   const [deployTarget, setDeployTarget] = useState<AppItem | null>(null);
   const [domainTarget, setDomainTarget] = useState<AppItem | null>(null);
+  const [webhookModal, setWebhookModal] = useState<{ app: string; url: string; token: string } | null>(null);
   const [diagReport, setDiagReport] = useState<DiagnosisReport | null>(null);
   const [logModal, setLogModal] = useState<{ app: string; logs: string; keyword: string } | null>(null);
 
@@ -98,12 +113,15 @@ export default function App() {
   const refreshAll = async (c: ApiClient) => {
     setLoading(true);
     try {
-      const [me, ov, appsRes, sitesRes, imgsRes, aprRes, alRes, audRes] = await Promise.all([
+      const [me, ov, appsRes, sitesRes, imgsRes, cronRes, runsRes, bakRes, aprRes, alRes, audRes] = await Promise.all([
         c.request<{ actor_type: string; runtime_mode: string; base_domain: string }>('/api/auth/me'),
         c.request<OverviewResp>('/api/overview'),
         c.request<{ apps: AppItem[] }>('/api/apps'),
         c.request<{ sites: SiteListEntry[] }>('/api/sites'),
         c.request<{ images: LocalImageItem[] }>('/api/images'),
+        c.request<{ jobs: CronJobItem[] }>('/api/cron'),
+        c.request<{ runs: CronRunItem[] }>('/api/cron/runs?limit=30'),
+        c.request<{ backups: BackupRecordItem[] }>('/api/backups'),
         c.request<{ approvals: ApprovalItem[] }>('/api/approvals'),
         c.request<{ alerts: AlertEventItem[] }>('/api/alerts'),
         c.request<{ audit_logs: AuditLogItem[] }>('/api/audit'),
@@ -113,15 +131,22 @@ export default function App() {
       setApps(appsRes.apps || []);
       setSites(sitesRes.sites || []);
       setImages(imgsRes.images || []);
+      setCronJobs(cronRes.jobs || []);
+      setCronRuns(runsRes.runs || []);
+      setBackups(bakRes.backups || []);
       setApprovals(aprRes.approvals || []);
       setAlerts(alRes.alerts || []);
       setAuditLogs(audRes.audit_logs || []);
 
       if (me.actor_type === 'admin') {
-        const setRes = await c.request<{ settings: AlertSettings; agent_token: string; mcp_endpoint: string }>('/api/settings');
+        const [setRes, bCfgRes] = await Promise.all([
+          c.request<{ settings: AlertSettings; agent_token: string; mcp_endpoint: string }>('/api/settings'),
+          c.request<{ config: BackupConfig }>('/api/backups/config'),
+        ]);
         setSettings(setRes.settings);
         setAgentToken(setRes.agent_token);
         setMcpEndpoint(setRes.mcp_endpoint);
+        setBackupConfig(bCfgRes.config);
       }
       setAuthError('');
     } catch (err) {
@@ -213,6 +238,26 @@ export default function App() {
     }
   };
 
+  const openWebhookModal = async (name: string) => {
+    try {
+      const res = await client.request<{ app: string; url: string; token: string }>(`/api/apps/${encodeURIComponent(name)}/webhook`);
+      setWebhookModal(res);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), true);
+    }
+  };
+
+  const rotateWebhook = async (name: string) => {
+    if (!window.confirm(`确认重置 ${name} 的 Webhook Token？旧 CI 脚本里的 URL 将立即失效。`)) return;
+    try {
+      const res = await client.request<{ app: string; url: string; token: string }>(`/api/apps/${encodeURIComponent(name)}/webhook/rotate`, { method: 'POST' });
+      setWebhookModal(res);
+      showToast(`已重置 ${name} 的 Webhook Token`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), true);
+    }
+  };
+
   const handleRestart = async (name: string) => {
     try {
       await client.request(`/api/apps/${encodeURIComponent(name)}/restart`, { method: 'POST' });
@@ -277,10 +322,12 @@ export default function App() {
     apps: { title: '应用管理', subtitle: `托管 Docker 镜像与 Compose API 服务 · 泛域名 *.${authInfo.base_domain}` },
     sites: { title: '网站管理', subtitle: 'Caddy 自动 HTTPS 反向代理、静态网站部署与 301/302 域名跳转' },
     images: { title: '本地镜像', subtitle: '查看宿主机 Docker 镜像、离线 .tar/.tar.gz 上传导入与悬空清理' },
-    approvals: { title: 'L2 安全审批', subtitle: 'Agent 发起的删除应用/网站等高危操作需经人工确认后方可执行' },
+    cron: { title: '计划任务', subtitle: '内置轻量 Cron 调度器：定时清理镜像、定时备份、HTTP 触发与容器 exec' },
+    backups: { title: '备份与机外同步', subtitle: '一键整机热备、数据库容器导出，并自动同步至阿里云 OSS / Cloudflare R2 / S3' },
+    approvals: { title: 'L2 安全审批', subtitle: 'Agent 发起的删除应用/网站/任务等高危操作需经人工确认后方可执行' },
     alerts: { title: '告警记录', subtitle: '30 秒自动巡检、容器崩溃、磁盘/内存水位与 HTTPS 证书到期飞书推送' },
-    audit: { title: '操作审计', subtitle: '完整记录人工面板操作与 AI Agent MCP 调用耗时及结果' },
-    settings: { title: '飞书告警 & Agent MCP', subtitle: '配置飞书加签机器人、监控阈值并复制 MCP 接入片段' },
+    audit: { title: '操作审计', subtitle: '完整记录人工面板操作、CI Webhook 与 AI Agent MCP 调用耗时及结果' },
+    settings: { title: '飞书告警 & Agent MCP', subtitle: '配置飞书加签机器人、大陆镜像加速源并复制 MCP 接入片段' },
   };
 
   const selectTab = (next: Tab) => {
@@ -325,6 +372,20 @@ export default function App() {
               <button className={`nav-item ${tab === 'images' ? 'active' : ''}`} onClick={() => selectTab('images')}>
                 <span className="nav-item-left"><Layers size={16} /> 本地镜像</span>
                 <span className="nav-count">{images.length}</span>
+              </button>
+            </div>
+          </div>
+
+          <div>
+            <div className="nav-group-label">自动化与灾备</div>
+            <div className="nav-list">
+              <button className={`nav-item ${tab === 'cron' ? 'active' : ''}`} onClick={() => selectTab('cron')}>
+                <span className="nav-item-left"><Clock size={16} /> 计划任务</span>
+                <span className="nav-count">{cronJobs.length}</span>
+              </button>
+              <button className={`nav-item ${tab === 'backups' ? 'active' : ''}`} onClick={() => selectTab('backups')}>
+                <span className="nav-item-left"><Database size={16} /> 备份管理</span>
+                <span className="nav-count">{backups.length}</span>
               </button>
             </div>
           </div>
@@ -522,6 +583,11 @@ export default function App() {
                       <button className="btn btn-sm" onClick={() => setDomainTarget(app)}>
                         <Globe size={12} /> 域名
                       </button>
+                      {authInfo.actor_type === 'admin' && (
+                        <button className="btn btn-sm" onClick={() => openWebhookModal(app.name)}>
+                          <Webhook size={12} /> Webhook
+                        </button>
+                      )}
                       <button className="btn btn-sm" onClick={() => handleRestart(app.name)}>
                         <RefreshCw size={12} /> 重启
                       </button>
@@ -562,6 +628,28 @@ export default function App() {
                 setPrefillImage({ image: tag, pullPolicy: 'never' });
                 setShowCreate(true);
               }}
+            />
+          )}
+
+          {tab === 'cron' && (
+            <CronView
+              client={client}
+              jobs={cronJobs}
+              runs={cronRuns}
+              onRefresh={() => refreshAll(client)}
+              onToast={showToast}
+            />
+          )}
+
+          {tab === 'backups' && (
+            <BackupsView
+              client={client}
+              token={token}
+              backups={backups}
+              config={backupConfig}
+              isAdmin={authInfo.actor_type === 'admin'}
+              onRefresh={() => refreshAll(client)}
+              onToast={showToast}
             />
           )}
 
@@ -781,6 +869,56 @@ export default function App() {
             refreshAll(client);
           }}
         />
+      )}
+
+      {webhookModal && (
+        <div className="modal-backdrop" onClick={() => setWebhookModal(null)}>
+          <div className="modal" onClick={(e) => e.stopPropagation()}>
+            <div className="card-header">
+              <strong><Webhook size={15} style={{ verticalAlign: -2 }} /> CI/CD 自动发布 Webhook：{webhookModal.app}</strong>
+              <button className="btn btn-sm" onClick={() => setWebhookModal(null)}>关闭</button>
+            </div>
+            <p style={{ color: 'var(--muted)', fontSize: 13, marginTop: 0 }}>
+              在 GitHub Actions / Gitea / GitLab CI 推送新镜像后调用此地址，DockPilot 会自动走大陆加速源拉镜像、探活、失败自动回滚并发送飞书卡片。
+            </p>
+            <div className="field">
+              <label>Webhook URL</label>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <input className="input mono" readOnly value={webhookModal.url} />
+                <button
+                  className="btn btn-sm btn-primary"
+                  onClick={() => {
+                    navigator.clipboard.writeText(webhookModal.url);
+                    showToast('Webhook URL 已复制');
+                  }}
+                >
+                  <Copy size={12} /> 复制
+                </button>
+              </div>
+            </div>
+            <div className="field">
+              <label>CI / curl 触发示例（可传新镜像标签与备注）</label>
+              <div className="code-box">{`curl -X POST "${webhookModal.url}" \\
+  -H "Content-Type: application/json" \\
+  -d '{"image":"ghcr.io/your-org/${webhookModal.app}:v1.2.3","message":"GitHub Actions build"}'`}</div>
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <button className="btn btn-sm btn-danger" onClick={() => rotateWebhook(webhookModal.app)}>
+                <KeyRound size={12} /> 重置 Webhook Token
+              </button>
+              <button
+                className="btn btn-sm"
+                onClick={() => {
+                  const cmd = `curl -X POST "${webhookModal.url}" -H "Content-Type: application/json" -d '{"message":"CI deploy"}'`;
+                  navigator.clipboard.writeText(cmd);
+                  showToast('curl 命令已复制');
+                }}
+              >
+                <Copy size={12} /> 复制 curl
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {diagReport && (
@@ -1360,7 +1498,7 @@ function SettingsPanel({
           </button>
         </div>
         <p style={{ color: 'var(--muted)', fontSize: 13, marginTop: 0 }}>
-          将下方配置贴入 Claude Code / Cursor / Antigravity / 自定义 Agent 客户端即可直接调用 18 个高内聚运维工具（覆盖应用发布/本地镜像/网站管理/自动 HTTPS/故障诊断，L0 只读 / L1 自动回滚 / L2 飞书审批）。
+          将下方配置贴入 Claude Code / Cursor / Antigravity / 自定义 Agent 客户端即可直接调用 24 个高内聚运维工具（覆盖应用发布/本地镜像/网站管理/计划任务/一键备份/故障诊断，L0 只读 / L1 自动回滚 / L2 飞书审批）。
         </p>
         <div className="code-box">{mcpSnippet}</div>
       </div>

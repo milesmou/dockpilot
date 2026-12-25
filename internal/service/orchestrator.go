@@ -143,6 +143,7 @@ func (o *Orchestrator) CreateApp(ctx context.Context, actor Actor, in CreateAppI
 		InternalPort:    in.InternalPort,
 		Domain:          strings.ToLower(strings.TrimSpace(in.Domain)),
 		HealthPath:      in.HealthPath,
+		WebhookToken:    generateWebhookToken(),
 		Env:             in.Env,
 		Status:          "deploying",
 		CurrentRevision: 1,
@@ -547,6 +548,13 @@ func (o *Orchestrator) DecideApproval(ctx context.Context, actor Actor, approval
 			execErr = err
 		} else {
 			execErr = o.executeDeleteSite(ctx, site)
+		}
+	case "delete_cron_job":
+		job, err := o.store.GetCronJobByName(ap.TargetApp)
+		if err != nil {
+			execErr = err
+		} else {
+			execErr = o.store.DeleteCronJob(job.ID)
 		}
 	default:
 		execErr = fmt.Errorf("unsupported approval action: %s", ap.Action)

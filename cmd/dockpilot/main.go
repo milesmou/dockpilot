@@ -83,6 +83,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	go mon.Run(ctx)
+	go orch.StartCronScheduler(ctx)
 
 	httpSrv := &http.Server{
 		Addr:              cfg.Addr,

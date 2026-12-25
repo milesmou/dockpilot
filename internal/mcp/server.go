@@ -344,6 +344,72 @@ func (s *Server) toolList() []toolDefinition {
 			Description: "[L1 Write] Prune dangling/unused Docker images on the host to reclaim disk space safely.",
 			InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
 		},
+		{
+			Name:        "list_cron_jobs",
+			Description: "[L0 Read] List all scheduled cron jobs (HTTP, docker_exec, prune_images, backup) with last run status and next scheduled time.",
+			InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
+		},
+		{
+			Name:        "create_cron_job",
+			Description: "[L1 Write] Create a scheduled cron job using 5-field cron (e.g. '0 3 * * *') or @daily/@hourly/@every 30m. Supports http, docker_exec, prune_images, and backup actions.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"name", "schedule", "type"},
+				"properties": map[string]any{
+					"name":           map[string]any{"type": "string", "description": "Unique job name (^[a-z][a-z0-9-]{1,39}$)"},
+					"description":    map[string]any{"type": "string"},
+					"schedule":       map[string]any{"type": "string", "description": "5-field cron or @hourly/@daily/@weekly/@every 10m"},
+					"type":           map[string]any{"type": "string", "enum": []string{"http", "docker_exec", "prune_images", "backup"}},
+					"payload":        map[string]any{"type": "object", "description": "Action-specific parameters (url/method for http; container/shell_cmd for docker_exec; target_type for backup)"},
+					"notify_on_fail": map[string]any{"type": "boolean", "default": true},
+				},
+			},
+		},
+		{
+			Name:        "run_cron_job",
+			Description: "[L1 Write] Trigger a scheduled cron job immediately and return its execution result and output.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"name"},
+				"properties": map[string]any{
+					"name": map[string]any{"type": "string"},
+				},
+			},
+		},
+		{
+			Name:        "delete_cron_job",
+			Description: "[L2 Approval Required] Request deletion of a cron job. When called by an AI Agent, queues a human approval ticket and sends a Feishu card.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"name"},
+				"properties": map[string]any{
+					"name":   map[string]any{"type": "string"},
+					"reason": map[string]any{"type": "string"},
+				},
+			},
+		},
+		{
+			Name:        "list_backups",
+			Description: "[L0 Read] List recent system/database/directory backups with archive sizes and off-site S3/OSS/R2 sync status.",
+			InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
+		},
+		{
+			Name:        "run_backup",
+			Description: "[L1 Write] Trigger an immediate backup (system hot SQLite+Caddy+env snapshot, postgres, mysql, redis, or data dir) and auto-sync to configured S3/OSS/R2.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"target_type"},
+				"properties": map[string]any{
+					"name":        map[string]any{"type": "string"},
+					"target_type": map[string]any{"type": "string", "enum": []string{"system", "postgres", "mysql", "redis", "dir"}},
+					"container":   map[string]any{"type": "string", "description": "Container name for postgres/mysql/redis"},
+					"db_user":     map[string]any{"type": "string"},
+					"db_password": map[string]any{"type": "string"},
+					"db_name":     map[string]any{"type": "string"},
+					"dir_path":    map[string]any{"type": "string", "description": "Relative path inside data dir for dir backup"},
+				},
+			},
+		},
 	}
 }
 
@@ -575,6 +641,76 @@ func (s *Server) callTool(ctx context.Context, actor service.Actor, name string,
 			return map[string]any{"error": err.Error()}, true
 		}
 		return res, false
+
+	case "list_cron_jobs":
+		jobs, err := s.orch.ListCronJobs()
+		if err != nil {
+			return map[string]any{"error": err.Error()}, true
+		}
+		return map[string]any{"jobs": jobs, "count": len(jobs)}, false
+
+	case "create_cron_job":
+		var in service.CreateCronJobInput
+		if err := json.Unmarshal(rawArgs, &in); err != nil {
+			return map[string]any{"error": err.Error()}, true
+		}
+		job, err := s.orch.CreateCronJob(actor, in)
+		if err != nil {
+			return map[string]any{"error": err.Error()}, true
+		}
+		return map[string]any{"job": job}, false
+
+	case "run_cron_job":
+		var p struct {
+			Name string `json:"name"`
+		}
+		if err := json.Unmarshal(rawArgs, &p); err != nil {
+			return map[string]any{"error": err.Error()}, true
+		}
+		run, err := s.orch.RunCronJobNow(ctx, actor, p.Name)
+		if err != nil {
+			return map[string]any{"error": err.Error()}, true
+		}
+		return map[string]any{"run": run}, run.Status == "error"
+
+	case "delete_cron_job":
+		var p struct {
+			Name   string `json:"name"`
+			Reason string `json:"reason"`
+		}
+		if err := json.Unmarshal(rawArgs, &p); err != nil {
+			return map[string]any{"error": err.Error()}, true
+		}
+		ap, deleted, err := s.orch.RequestDeleteCronJob(ctx, actor, p.Name, p.Reason)
+		if err != nil {
+			return map[string]any{"error": err.Error()}, true
+		}
+		if deleted {
+			return map[string]any{"status": "deleted", "job": p.Name}, false
+		}
+		return map[string]any{
+			"status":      "pending_approval",
+			"approval_id": ap.ID,
+			"message":     fmt.Sprintf("L2 safety gate triggered: human approval required to delete cron job %s.", p.Name),
+		}, false
+
+	case "list_backups":
+		list, err := s.orch.ListBackups(50)
+		if err != nil {
+			return map[string]any{"error": err.Error()}, true
+		}
+		return map[string]any{"backups": list, "count": len(list)}, false
+
+	case "run_backup":
+		var in service.RunBackupInput
+		if err := json.Unmarshal(rawArgs, &in); err != nil {
+			return map[string]any{"error": err.Error()}, true
+		}
+		rec, err := s.orch.RunBackup(ctx, actor, in)
+		if err != nil {
+			return map[string]any{"error": err.Error(), "backup": rec}, true
+		}
+		return map[string]any{"backup": rec}, false
 
 	default:
 		return map[string]any{"error": "unknown tool: " + name}, true

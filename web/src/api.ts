@@ -120,6 +120,65 @@ export interface PruneResult {
   space_reclaimed_mb: number;
 }
 
+export type CronJobType = 'http' | 'docker_exec' | 'prune_images' | 'backup';
+
+export interface CronJobItem {
+  id: string;
+  name: string;
+  description: string;
+  schedule: string;
+  type: CronJobType;
+  payload_json: string;
+  enabled: boolean;
+  notify_on_fail: boolean;
+  last_run_at?: string;
+  last_status?: string;
+  last_duration_ms: number;
+  last_output?: string;
+  next_run_at?: string;
+  created_at: string;
+}
+
+export interface CronRunItem {
+  id: number;
+  job_id: string;
+  job_name: string;
+  trigger: string;
+  status: string;
+  duration_ms: number;
+  output: string;
+  error?: string;
+  created_at: string;
+}
+
+export type BackupTargetType = 'system' | 'postgres' | 'mysql' | 'redis' | 'dir';
+
+export interface BackupRecordItem {
+  id: string;
+  name: string;
+  target_type: BackupTargetType;
+  target_ref: string;
+  filename: string;
+  size_bytes: number;
+  remote_synced: boolean;
+  remote_key?: string;
+  status: string;
+  error?: string;
+  actor: string;
+  created_at: string;
+}
+
+export interface BackupConfig {
+  s3_endpoint: string;
+  s3_bucket: string;
+  s3_region: string;
+  s3_access_key: string;
+  s3_secret_key: string;
+  s3_prefix: string;
+  s3_path_style: boolean;
+  keep_count: number;
+}
+
 export interface DiagnosisReport {
   app_name: string;
   mode: string;

@@ -194,11 +194,11 @@ func TestMCPEndpointEndToEnd(t *testing.T) {
 		t.Fatalf("initialize error: %+v", initResp)
 	}
 
-	// tools/list -> expect 18 tools (11 app/host + 5 site + 2 image tools)
+	// tools/list -> expect 24 tools (11 app/host + 5 site + 2 image + 4 cron + 2 backup)
 	listResp := callMCP(map[string]any{"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
 	tools := listResp["result"].(map[string]any)["tools"].([]any)
-	if len(tools) != 18 {
-		t.Fatalf("expected 18 MCP tools, got %d", len(tools))
+	if len(tools) != 24 {
+		t.Fatalf("expected 24 MCP tools, got %d", len(tools))
 	}
 
 	// tools/call create_app

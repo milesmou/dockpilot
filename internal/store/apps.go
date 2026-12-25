@@ -24,9 +24,9 @@ func (s *Store) CreateApp(app *App) error {
 	}
 	app.PullPolicy = NormalizePullPolicy(app.PullPolicy)
 	_, err = s.db.Exec(`
-		INSERT INTO apps (id, name, description, mode, image, pull_policy, compose_yaml, service_name, internal_port, domain, health_path, env_json, status, current_revision, prev_revision, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, app.ID, app.Name, app.Description, string(app.Mode), app.Image, string(app.PullPolicy), app.ComposeYAML, app.ServiceName, app.InternalPort, app.Domain, app.HealthPath, string(envJSON), app.Status, app.CurrentRevision, app.PrevRevision, app.CreatedAt, app.UpdatedAt)
+		INSERT INTO apps (id, name, description, mode, image, pull_policy, compose_yaml, service_name, internal_port, domain, health_path, webhook_token, env_json, status, current_revision, prev_revision, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, app.ID, app.Name, app.Description, string(app.Mode), app.Image, string(app.PullPolicy), app.ComposeYAML, app.ServiceName, app.InternalPort, app.Domain, app.HealthPath, app.WebhookToken, string(envJSON), app.Status, app.CurrentRevision, app.PrevRevision, app.CreatedAt, app.UpdatedAt)
 	return err
 }
 
@@ -42,9 +42,9 @@ func (s *Store) UpdateApp(app *App) error {
 	app.PullPolicy = NormalizePullPolicy(app.PullPolicy)
 	res, err := s.db.Exec(`
 		UPDATE apps
-		SET description=?, mode=?, image=?, pull_policy=?, compose_yaml=?, service_name=?, internal_port=?, domain=?, health_path=?, env_json=?, status=?, current_revision=?, prev_revision=?, updated_at=?
+		SET description=?, mode=?, image=?, pull_policy=?, compose_yaml=?, service_name=?, internal_port=?, domain=?, health_path=?, webhook_token=?, env_json=?, status=?, current_revision=?, prev_revision=?, updated_at=?
 		WHERE id=?
-	`, app.Description, string(app.Mode), app.Image, string(app.PullPolicy), app.ComposeYAML, app.ServiceName, app.InternalPort, app.Domain, app.HealthPath, string(envJSON), app.Status, app.CurrentRevision, app.PrevRevision, app.UpdatedAt, app.ID)
+	`, app.Description, string(app.Mode), app.Image, string(app.PullPolicy), app.ComposeYAML, app.ServiceName, app.InternalPort, app.Domain, app.HealthPath, app.WebhookToken, string(envJSON), app.Status, app.CurrentRevision, app.PrevRevision, app.UpdatedAt, app.ID)
 	if err != nil {
 		return err
 	}
@@ -74,7 +74,7 @@ func (s *Store) DeleteApp(id string) error {
 
 func (s *Store) GetAppByName(name string) (*App, error) {
 	row := s.db.QueryRow(`
-		SELECT id, name, description, mode, image, pull_policy, compose_yaml, service_name, internal_port, domain, health_path, env_json, status, current_revision, prev_revision, created_at, updated_at
+		SELECT id, name, description, mode, image, pull_policy, compose_yaml, service_name, internal_port, domain, health_path, webhook_token, env_json, status, current_revision, prev_revision, created_at, updated_at
 		FROM apps WHERE name=?
 	`, name)
 	return scanApp(row)
@@ -82,7 +82,7 @@ func (s *Store) GetAppByName(name string) (*App, error) {
 
 func (s *Store) GetAppByID(id string) (*App, error) {
 	row := s.db.QueryRow(`
-		SELECT id, name, description, mode, image, pull_policy, compose_yaml, service_name, internal_port, domain, health_path, env_json, status, current_revision, prev_revision, created_at, updated_at
+		SELECT id, name, description, mode, image, pull_policy, compose_yaml, service_name, internal_port, domain, health_path, webhook_token, env_json, status, current_revision, prev_revision, created_at, updated_at
 		FROM apps WHERE id=?
 	`, id)
 	return scanApp(row)
@@ -90,7 +90,7 @@ func (s *Store) GetAppByID(id string) (*App, error) {
 
 func (s *Store) ListApps() ([]App, error) {
 	rows, err := s.db.Query(`
-		SELECT id, name, description, mode, image, pull_policy, compose_yaml, service_name, internal_port, domain, health_path, env_json, status, current_revision, prev_revision, created_at, updated_at
+		SELECT id, name, description, mode, image, pull_policy, compose_yaml, service_name, internal_port, domain, health_path, webhook_token, env_json, status, current_revision, prev_revision, created_at, updated_at
 		FROM apps ORDER BY created_at DESC
 	`)
 	if err != nil {
@@ -116,7 +116,7 @@ type scanner interface {
 func scanApp(sc scanner) (*App, error) {
 	var a App
 	var mode, pullPolicy, envJSON string
-	err := sc.Scan(&a.ID, &a.Name, &a.Description, &mode, &a.Image, &pullPolicy, &a.ComposeYAML, &a.ServiceName, &a.InternalPort, &a.Domain, &a.HealthPath, &envJSON, &a.Status, &a.CurrentRevision, &a.PrevRevision, &a.CreatedAt, &a.UpdatedAt)
+	err := sc.Scan(&a.ID, &a.Name, &a.Description, &mode, &a.Image, &pullPolicy, &a.ComposeYAML, &a.ServiceName, &a.InternalPort, &a.Domain, &a.HealthPath, &a.WebhookToken, &envJSON, &a.Status, &a.CurrentRevision, &a.PrevRevision, &a.CreatedAt, &a.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}

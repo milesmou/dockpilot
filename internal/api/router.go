@@ -38,6 +38,9 @@ func (s *Server) Handler() http.Handler {
 		})
 	})
 
+	// Public CI/CD Deploy Webhook (authenticated via per-app secret webhook token)
+	mux.HandleFunc("POST /api/webhooks/deploy/{name}", s.handleWebhookDeploy)
+
 	// Native MCP endpoint (accepts Agent or Admin Bearer token)
 	mux.HandleFunc("POST /mcp", s.requireAuth(false, func(w http.ResponseWriter, r *http.Request, actor service.Actor) {
 		s.mcp.HandleHTTP(w, r, actor)
@@ -64,6 +67,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/apps/{name}/domain", s.requireAuth(false, s.handleBindDomain))
 	mux.HandleFunc("GET /api/apps/{name}/diagnose", s.requireAuth(false, s.handleDiagnoseApp))
 	mux.HandleFunc("GET /api/apps/{name}/logs", s.requireAuth(false, s.handleGetLogs))
+	mux.HandleFunc("GET /api/apps/{name}/webhook", s.requireAuth(true, s.handleGetAppWebhook))
+	mux.HandleFunc("POST /api/apps/{name}/webhook/rotate", s.requireAuth(true, s.handleRotateAppWebhook))
 	mux.HandleFunc("DELETE /api/apps/{name}", s.requireAuth(false, s.handleDeleteApp))
 
 	// Website Management (Sites)
@@ -79,6 +84,23 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/images/load", s.requireAuth(false, s.handleLoadImageTar))
 	mux.HandleFunc("POST /api/images/prune", s.requireAuth(false, s.handlePruneImages))
 	mux.HandleFunc("DELETE /api/images/{ref...}", s.requireAuth(true, s.handleRemoveImage))
+
+	// Cron Jobs
+	mux.HandleFunc("GET /api/cron", s.requireAuth(false, s.handleListCronJobs))
+	mux.HandleFunc("POST /api/cron", s.requireAuth(false, s.handleCreateCronJob))
+	mux.HandleFunc("PUT /api/cron/{name}", s.requireAuth(false, s.handleUpdateCronJob))
+	mux.HandleFunc("POST /api/cron/{name}/run", s.requireAuth(false, s.handleRunCronJob))
+	mux.HandleFunc("DELETE /api/cron/{name}", s.requireAuth(false, s.handleDeleteCronJob))
+	mux.HandleFunc("GET /api/cron/runs", s.requireAuth(false, s.handleListCronRuns))
+
+	// Backups & S3/OSS/R2 Off-site Sync
+	mux.HandleFunc("GET /api/backups", s.requireAuth(false, s.handleListBackups))
+	mux.HandleFunc("POST /api/backups/run", s.requireAuth(false, s.handleRunBackup))
+	mux.HandleFunc("GET /api/backups/{id}/download", s.requireAuth(true, s.handleDownloadBackup))
+	mux.HandleFunc("DELETE /api/backups/{id}", s.requireAuth(true, s.handleDeleteBackup))
+	mux.HandleFunc("GET /api/backups/config", s.requireAuth(true, s.handleGetBackupConfig))
+	mux.HandleFunc("PUT /api/backups/config", s.requireAuth(true, s.handleSaveBackupConfig))
+	mux.HandleFunc("POST /api/backups/test-s3", s.requireAuth(true, s.handleTestBackupS3))
 
 	// Governance & Approvals
 	mux.HandleFunc("GET /api/approvals", s.requireAuth(false, s.handleListApprovals))

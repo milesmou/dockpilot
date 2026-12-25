@@ -53,6 +53,7 @@ CREATE TABLE IF NOT EXISTS apps (
 	internal_port INTEGER NOT NULL DEFAULT 8000,
 	domain TEXT NOT NULL DEFAULT '',
 	health_path TEXT NOT NULL DEFAULT '/health',
+	webhook_token TEXT NOT NULL DEFAULT '',
 	env_json TEXT NOT NULL DEFAULT '{}',
 	status TEXT NOT NULL DEFAULT 'stopped',
 	current_revision INTEGER NOT NULL DEFAULT 0,
@@ -155,13 +156,69 @@ CREATE TABLE IF NOT EXISTS sites (
 );
 CREATE INDEX IF NOT EXISTS idx_sites_domain ON sites(domain);
 CREATE INDEX IF NOT EXISTS idx_sites_app_name ON sites(app_name);
+
+CREATE TABLE IF NOT EXISTS cron_jobs (
+	id TEXT PRIMARY KEY,
+	name TEXT NOT NULL UNIQUE,
+	description TEXT NOT NULL DEFAULT '',
+	schedule TEXT NOT NULL,
+	type TEXT NOT NULL,
+	payload_json TEXT NOT NULL DEFAULT '{}',
+	enabled INTEGER NOT NULL DEFAULT 1,
+	notify_on_fail INTEGER NOT NULL DEFAULT 1,
+	last_run_at DATETIME,
+	last_status TEXT NOT NULL DEFAULT '',
+	last_duration_ms INTEGER NOT NULL DEFAULT 0,
+	last_output TEXT NOT NULL DEFAULT '',
+	next_run_at DATETIME,
+	created_at DATETIME NOT NULL,
+	updated_at DATETIME NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS cron_runs (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	job_id TEXT NOT NULL,
+	job_name TEXT NOT NULL,
+	trigger_source TEXT NOT NULL DEFAULT 'schedule',
+	status TEXT NOT NULL,
+	duration_ms INTEGER NOT NULL DEFAULT 0,
+	output TEXT NOT NULL DEFAULT '',
+	error TEXT NOT NULL DEFAULT '',
+	created_at DATETIME NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_cron_runs_job ON cron_runs(job_id, id DESC);
+
+CREATE TABLE IF NOT EXISTS backup_records (
+	id TEXT PRIMARY KEY,
+	name TEXT NOT NULL,
+	target_type TEXT NOT NULL,
+	target_ref TEXT NOT NULL DEFAULT '',
+	filename TEXT NOT NULL,
+	local_path TEXT NOT NULL DEFAULT '',
+	size_bytes INTEGER NOT NULL DEFAULT 0,
+	remote_synced INTEGER NOT NULL DEFAULT 0,
+	remote_key TEXT NOT NULL DEFAULT '',
+	status TEXT NOT NULL,
+	error TEXT NOT NULL DEFAULT '',
+	actor TEXT NOT NULL DEFAULT '',
+	created_at DATETIME NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_backup_records_created ON backup_records(created_at DESC);
 `
 	if _, err := s.db.Exec(schema); err != nil {
 		return err
 	}
 	// Idempotent column migrations for existing databases
 	_, _ = s.db.Exec(`ALTER TABLE apps ADD COLUMN pull_policy TEXT NOT NULL DEFAULT 'if-not-present'`)
+	_, _ = s.db.Exec(`ALTER TABLE apps ADD COLUMN webhook_token TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE sites ADD COLUMN path_prefix TEXT NOT NULL DEFAULT '/'`)
 	_, _ = s.db.Exec(`ALTER TABLE sites ADD COLUMN strip_prefix INTEGER NOT NULL DEFAULT 0`)
 	return nil
+}
+
+// SnapshotTo creates a consistent hot backup copy of the SQLite database using VACUUM INTO.
+func (s *Store) SnapshotTo(destPath string) error {
+	_ = os.Remove(destPath)
+	_, err := s.db.Exec(`VACUUM INTO ?`, destPath)
+	return err
 }

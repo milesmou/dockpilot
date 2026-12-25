@@ -2,9 +2,12 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strconv"
+	"strings"
 
 	"dockpilot/internal/service"
 	"dockpilot/internal/store"
@@ -397,4 +400,231 @@ func (s *Server) handleRemoveImage(w http.ResponseWriter, r *http.Request, actor
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// ===== CI/CD Webhooks =====
+
+func (s *Server) handleGetAppWebhook(w http.ResponseWriter, r *http.Request, _ service.Actor) {
+	name := r.PathValue("name")
+	tok, err := s.orch.GetOrInitWebhookToken(name)
+	if err != nil {
+		if service.IsNotFound(err) {
+			writeError(w, http.StatusNotFound, "app not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	url := fmt.Sprintf("%s/api/webhooks/deploy/%s?token=%s", strings.TrimRight(s.cfg.PublicURL, "/"), name, tok)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"app":   name,
+		"token": tok,
+		"url":   url,
+	})
+}
+
+func (s *Server) handleRotateAppWebhook(w http.ResponseWriter, r *http.Request, actor service.Actor) {
+	name := r.PathValue("name")
+	tok, err := s.orch.RotateWebhookToken(actor, name)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	url := fmt.Sprintf("%s/api/webhooks/deploy/%s?token=%s", strings.TrimRight(s.cfg.PublicURL, "/"), name, tok)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"app":   name,
+		"token": tok,
+		"url":   url,
+	})
+}
+
+func (s *Server) handleWebhookDeploy(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	tok := strings.TrimSpace(r.URL.Query().Get("token"))
+	if tok == "" {
+		tok = strings.TrimSpace(r.Header.Get("X-Webhook-Token"))
+	}
+	if tok == "" {
+		tok = extractToken(r)
+	}
+	if tok == "" {
+		writeError(w, http.StatusUnauthorized, "missing webhook token")
+		return
+	}
+	var in service.WebhookDeployInput
+	_ = json.NewDecoder(r.Body).Decode(&in)
+
+	res, err := s.orch.TriggerWebhookDeploy(r.Context(), name, tok, in)
+	if err != nil {
+		code := http.StatusBadGateway
+		if strings.Contains(err.Error(), "invalid webhook token") {
+			code = http.StatusUnauthorized
+		} else if service.IsNotFound(err) {
+			code = http.StatusNotFound
+		}
+		writeJSON(w, code, map[string]any{"error": err.Error(), "result": res})
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+// ===== Cron Jobs =====
+
+func (s *Server) handleListCronJobs(w http.ResponseWriter, r *http.Request, _ service.Actor) {
+	jobs, err := s.orch.ListCronJobs()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"jobs": jobs})
+}
+
+func (s *Server) handleCreateCronJob(w http.ResponseWriter, r *http.Request, actor service.Actor) {
+	var in service.CreateCronJobInput
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
+		return
+	}
+	job, err := s.orch.CreateCronJob(actor, in)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"job": job})
+}
+
+func (s *Server) handleUpdateCronJob(w http.ResponseWriter, r *http.Request, actor service.Actor) {
+	var in service.UpdateCronJobInput
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
+		return
+	}
+	job, err := s.orch.UpdateCronJob(actor, r.PathValue("name"), in)
+	if err != nil {
+		if service.IsNotFound(err) {
+			writeError(w, http.StatusNotFound, "cron job not found")
+			return
+		}
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"job": job})
+}
+
+func (s *Server) handleRunCronJob(w http.ResponseWriter, r *http.Request, actor service.Actor) {
+	run, err := s.orch.RunCronJobNow(r.Context(), actor, r.PathValue("name"))
+	if err != nil {
+		if service.IsNotFound(err) {
+			writeError(w, http.StatusNotFound, "cron job not found")
+			return
+		}
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"run": run})
+}
+
+func (s *Server) handleDeleteCronJob(w http.ResponseWriter, r *http.Request, actor service.Actor) {
+	reason := r.URL.Query().Get("reason")
+	ap, deleted, err := s.orch.RequestDeleteCronJob(r.Context(), actor, r.PathValue("name"), reason)
+	if err != nil {
+		if service.IsNotFound(err) {
+			writeError(w, http.StatusNotFound, "cron job not found")
+			return
+		}
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if deleted {
+		writeJSON(w, http.StatusOK, map[string]any{"status": "deleted"})
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"status": "pending_approval", "approval": ap})
+}
+
+func (s *Server) handleListCronRuns(w http.ResponseWriter, r *http.Request, _ service.Actor) {
+	jobID := r.URL.Query().Get("job_id")
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	runs, err := s.orch.ListCronRuns(jobID, limit)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"runs": runs})
+}
+
+// ===== Backups =====
+
+func (s *Server) handleListBackups(w http.ResponseWriter, r *http.Request, _ service.Actor) {
+	list, err := s.orch.ListBackups(100)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"backups": list})
+}
+
+func (s *Server) handleRunBackup(w http.ResponseWriter, r *http.Request, actor service.Actor) {
+	var in service.RunBackupInput
+	_ = json.NewDecoder(r.Body).Decode(&in)
+	rec, err := s.orch.RunBackup(r.Context(), actor, in)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error(), "backup": rec})
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"backup": rec})
+}
+
+func (s *Server) handleDownloadBackup(w http.ResponseWriter, r *http.Request, _ service.Actor) {
+	rec, err := s.orch.GetBackupRecord(r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusNotFound, "backup not found")
+		return
+	}
+	if rec.LocalPath == "" {
+		writeError(w, http.StatusNotFound, "local backup file missing")
+		return
+	}
+	data, err := os.ReadFile(rec.LocalPath)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "local backup file unreadable: "+err.Error())
+		return
+	}
+	w.Header().Set("Content-Type", "application/gzip")
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", rec.Filename))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data)
+}
+
+func (s *Server) handleDeleteBackup(w http.ResponseWriter, r *http.Request, actor service.Actor) {
+	if err := s.orch.DeleteBackup(r.Context(), actor, r.PathValue("id")); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleGetBackupConfig(w http.ResponseWriter, r *http.Request, _ service.Actor) {
+	writeJSON(w, http.StatusOK, map[string]any{"config": s.orch.GetBackupConfig()})
+}
+
+func (s *Server) handleSaveBackupConfig(w http.ResponseWriter, r *http.Request, actor service.Actor) {
+	var cfg store.BackupConfig
+	if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	if err := s.orch.SaveBackupConfig(actor, cfg); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "config": s.orch.GetBackupConfig()})
+}
+
+func (s *Server) handleTestBackupS3(w http.ResponseWriter, r *http.Request, _ service.Actor) {
+	if err := s.orch.TestBackupS3(r.Context()); err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "S3/OSS/R2 connection and write/delete probe succeeded"})
 }

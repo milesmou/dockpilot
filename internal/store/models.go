@@ -119,6 +119,7 @@ type App struct {
 	InternalPort    int               `json:"internal_port"`
 	Domain          string            `json:"domain"`
 	HealthPath      string            `json:"health_path"`
+	WebhookToken    string            `json:"webhook_token,omitempty"`
 	Env             map[string]string `json:"env,omitempty"`
 	Status          string            `json:"status"` // running | stopped | unhealthy | deploying | error
 	CurrentRevision int               `json:"current_revision"`
@@ -130,6 +131,9 @@ type App struct {
 // MaskedCopy returns a shallow clone with sensitive env values replaced by "***".
 func (a App) MaskedCopy() App {
 	cp := a
+	if cp.WebhookToken != "" {
+		cp.WebhookToken = maskValue(cp.WebhookToken)
+	}
 	if len(a.Env) > 0 {
 		cp.Env = make(map[string]string, len(a.Env))
 		for k, v := range a.Env {
@@ -207,6 +211,82 @@ type AlertSettings struct {
 	CooldownMinutes int      `json:"cooldown_minutes"`
 	ImageMirrors    []string `json:"image_mirrors"`
 	GHCRMirror      string   `json:"ghcr_mirror"`
+}
+
+type CronJobType string
+
+const (
+	CronTypeHTTP        CronJobType = "http"
+	CronTypeDockerExec  CronJobType = "docker_exec"
+	CronTypePruneImages CronJobType = "prune_images"
+	CronTypeBackup      CronJobType = "backup"
+)
+
+type CronJob struct {
+	ID             string      `json:"id"`
+	Name           string      `json:"name"`
+	Description    string      `json:"description"`
+	Schedule       string      `json:"schedule"` // 5-field cron or @hourly/@daily/@weekly/@every 10m
+	Type           CronJobType `json:"type"`
+	PayloadJSON    string      `json:"payload_json"`
+	Enabled        bool        `json:"enabled"`
+	NotifyOnFail   bool        `json:"notify_on_fail"`
+	LastRunAt      *time.Time  `json:"last_run_at,omitempty"`
+	LastStatus     string      `json:"last_status,omitempty"` // ok | error | running
+	LastDurationMs int64       `json:"last_duration_ms"`
+	LastOutput     string      `json:"last_output,omitempty"`
+	NextRunAt      *time.Time  `json:"next_run_at,omitempty"`
+	CreatedAt      time.Time   `json:"created_at"`
+	UpdatedAt      time.Time   `json:"updated_at"`
+}
+
+type CronRun struct {
+	ID         int64     `json:"id"`
+	JobID      string    `json:"job_id"`
+	JobName    string    `json:"job_name"`
+	Trigger    string    `json:"trigger"` // schedule | manual | agent
+	Status     string    `json:"status"`  // ok | error
+	DurationMs int64     `json:"duration_ms"`
+	Output     string    `json:"output"`
+	Error      string    `json:"error,omitempty"`
+	CreatedAt  time.Time `json:"created_at"`
+}
+
+type BackupTargetType string
+
+const (
+	BackupTypeSystem   BackupTargetType = "system"
+	BackupTypePostgres BackupTargetType = "postgres"
+	BackupTypeMySQL    BackupTargetType = "mysql"
+	BackupTypeRedis    BackupTargetType = "redis"
+	BackupTypeDir      BackupTargetType = "dir"
+)
+
+type BackupRecord struct {
+	ID           string           `json:"id"`
+	Name         string           `json:"name"`
+	TargetType   BackupTargetType `json:"target_type"`
+	TargetRef    string           `json:"target_ref"`
+	Filename     string           `json:"filename"`
+	LocalPath    string           `json:"local_path"`
+	SizeBytes    int64            `json:"size_bytes"`
+	RemoteSynced bool             `json:"remote_synced"`
+	RemoteKey    string           `json:"remote_key,omitempty"`
+	Status       string           `json:"status"` // ok | error
+	Error        string           `json:"error,omitempty"`
+	Actor        string           `json:"actor"`
+	CreatedAt    time.Time        `json:"created_at"`
+}
+
+type BackupConfig struct {
+	S3Endpoint  string `json:"s3_endpoint"`
+	S3Bucket    string `json:"s3_bucket"`
+	S3Region    string `json:"s3_region"`
+	S3AccessKey string `json:"s3_access_key"`
+	S3SecretKey string `json:"s3_secret_key"`
+	S3Prefix    string `json:"s3_prefix"`
+	S3PathStyle bool   `json:"s3_path_style"`
+	KeepCount   int    `json:"keep_count"`
 }
 
 var (

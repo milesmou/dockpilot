@@ -89,6 +89,7 @@ func Load(args []string) (*Config, error) {
 
 func (c *Config) AppsDir() string        { return filepath.Join(c.DataDir, "apps") }
 func (c *Config) StaticDir() string      { return filepath.Join(c.DataDir, "www") }
+func (c *Config) BackupsDir() string     { return filepath.Join(c.DataDir, "backups") }
 func (c *Config) ArchiveDir() string     { return filepath.Join(c.DataDir, "archive") }
 func (c *Config) CaddyDir() string       { return filepath.Join(c.DataDir, "caddy") }
 func (c *Config) CaddySitesDir() string  { return filepath.Join(c.DataDir, "caddy", "sites") }
