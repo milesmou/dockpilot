@@ -1,0 +1,21 @@
+# Binaries (root only, do not ignore cmd/dockpilot)
+/dockpilot
+/dockpilot.exe
+/bin/
+/dist/
+
+# Local dev data
+devdata/
+*.db
+*.db-wal
+*.db-shm
+
+# Frontend
+web/node_modules/
+web/dist/
+/internal/ui/dist/*
+!/internal/ui/dist/.gitkeep
+
+# Env & secrets
+.env
+.env.local

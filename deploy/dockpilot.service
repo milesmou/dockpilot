@@ -1,0 +1,17 @@
+[Unit]
+Description=DockPilot - Lightweight Agent-Friendly Docker Control Plane
+After=network-online.target docker.service
+Requires=docker.service
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/srv/dockpilot
+EnvironmentFile=/etc/dockpilot.env
+ExecStart=/usr/local/bin/dockpilot
+Restart=always
+RestartSec=3
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

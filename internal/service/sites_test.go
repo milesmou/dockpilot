@@ -1,0 +1,156 @@
+package service_test
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"dockpilot/internal/service"
+	"dockpilot/internal/store"
+)
+
+func buildTestZip(t *testing.T, entries map[string]string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for name, content := range entries {
+		fw, err := zw.Create(name)
+		if err != nil {
+			t.Fatalf("zip create %s: %v", name, err)
+		}
+		if _, err := fw.Write([]byte(content)); err != nil {
+			t.Fatalf("zip write %s: %v", name, err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatalf("zip close: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func TestWebsiteManagementLifecycle(t *testing.T) {
+	orch, _, cfg, _ := setupTestEnv(t)
+	ctx := context.Background()
+	agent := service.Actor{Type: "agent", ID: "mcp-agent"}
+	admin := service.Actor{Type: "admin", ID: "admin"}
+
+	// 1. Creating an App automatically creates its linked proxy Site
+	_, err := orch.CreateApp(ctx, agent, service.CreateAppInput{
+		Name:         "catalog",
+		Mode:         store.ModeImage,
+		Image:        "ghcr.io/demo/catalog:v1",
+		InternalPort: 8080,
+	})
+	if err != nil {
+		t.Fatalf("create app: %v", err)
+	}
+	linkedSite, err := orch.GetSiteDetail(ctx, "catalog")
+	if err != nil || linkedSite.Site.Type != store.SiteTypeProxy || linkedSite.Site.AppName != "catalog" {
+		t.Fatalf("expected auto-linked proxy site for catalog app, got %+v err=%v", linkedSite, err)
+	}
+
+	// 2. Create a second proxy site pointing to the same app with aliases, CORS & BasicAuth
+	proxyRes, err := orch.CreateSite(ctx, agent, service.CreateSiteInput{
+		Name:          "catalog-public",
+		Type:          store.SiteTypeProxy,
+		AppName:       "catalog",
+		Domain:        "shop.api.test.local",
+		Aliases:       []string{"www.shop.api.test.local"},
+		CORSEnabled:   true,
+		MaxBodyMB:     20,
+		BasicAuthUser: "ops",
+		BasicAuthPass: "s3cret!",
+		CustomHeaders: map[string]string{"X-Frame-Options": "DENY"},
+	})
+	if err != nil {
+		t.Fatalf("create proxy site: %v", err)
+	}
+	if proxyRes.Site.BasicAuthHash != "***" {
+		t.Fatalf("expected BasicAuthHash masked, got %q", proxyRes.Site.BasicAuthHash)
+	}
+	if !strings.Contains(proxyRes.CaddyConf, "shop.api.test.local, www.shop.api.test.local") ||
+		!strings.Contains(proxyRes.CaddyConf, "reverse_proxy catalog:8080") ||
+		!strings.Contains(proxyRes.CaddyConf, "max_size 20MB") ||
+		!strings.Contains(proxyRes.CaddyConf, "basic_auth") {
+		t.Fatalf("unexpected Caddyfile:\n%s", proxyRes.CaddyConf)
+	}
+
+	// Duplicate domain must be rejected
+	if _, err := orch.CreateSite(ctx, agent, service.CreateSiteInput{
+		Name:        "dup-site",
+		Type:        store.SiteTypeRedirect,
+		Domain:      "www.shop.api.test.local",
+		RedirectURL: "https://example.com",
+	}); err == nil {
+		t.Fatalf("expected domain conflict error")
+	}
+
+	// 3. Create static site & upload a ZIP archive (with top-level dist/ stripped automatically)
+	staticRes, err := orch.CreateSite(ctx, agent, service.CreateSiteInput{
+		Name: "docs",
+		Type: store.SiteTypeStatic,
+	})
+	if err != nil {
+		t.Fatalf("create static site: %v", err)
+	}
+	if staticRes.Site.Domain != "docs.api.test.local" || !strings.Contains(staticRes.CaddyConf, "try_files {path} /index.html") {
+		t.Fatalf("unexpected static site config: %+v", staticRes)
+	}
+
+	zipBytes := buildTestZip(t, map[string]string{
+		"dist/index.html":    "<h1>Hello Docs</h1>",
+		"dist/assets/app.js": "console.log('ok');",
+	})
+	nFiles, err := orch.UploadStaticZip(ctx, admin, "docs", zipBytes)
+	if err != nil || nFiles != 2 {
+		t.Fatalf("upload static zip: count=%d err=%v", nFiles, err)
+	}
+	deployedIndex, err := os.ReadFile(filepath.Join(cfg.StaticDir(), "docs", "index.html"))
+	if err != nil || !strings.Contains(string(deployedIndex), "Hello Docs") {
+		t.Fatalf("expected stripped index.html in www/docs, got %q err=%v", string(deployedIndex), err)
+	}
+
+	// Zip-Slip path traversal must be blocked
+	evilZip := buildTestZip(t, map[string]string{
+		"../../evil.txt": "pwned",
+	})
+	if _, err := orch.UploadStaticZip(ctx, admin, "docs", evilZip); err == nil {
+		t.Fatalf("expected zip-slip traversal to be blocked")
+	}
+
+	// 4. Create redirect site & toggle disable/enable
+	redirRes, err := orch.CreateSite(ctx, agent, service.CreateSiteInput{
+		Name:         "old-portal",
+		Type:         store.SiteTypeRedirect,
+		Domain:       "old.api.test.local",
+		RedirectURL:  "https://docs.api.test.local",
+		RedirectCode: 301,
+	})
+	if err != nil || !strings.Contains(redirRes.CaddyConf, "redir https://docs.api.test.local{uri} permanent") {
+		t.Fatalf("unexpected redirect site: %+v err=%v", redirRes, err)
+	}
+	disabled := false
+	if _, err := orch.UpdateSite(ctx, agent, "old-portal", service.UpdateSiteInput{Enabled: &disabled}); err != nil {
+		t.Fatalf("disable site: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(cfg.CaddySitesDir(), "old-portal.caddy")); !os.IsNotExist(err) {
+		t.Fatalf("expected disabled site .caddy file to be removed")
+	}
+
+	// 5. Agent L2 delete_site -> pending approval -> Admin approves
+	ap, deleted, err := orch.RequestDeleteSite(ctx, agent, "docs", "retire docs site")
+	if err != nil || deleted || ap == nil || ap.Status != "pending" {
+		t.Fatalf("expected L2 approval for agent delete_site, got deleted=%v ap=%+v err=%v", deleted, ap, err)
+	}
+	decided, err := orch.DecideApproval(ctx, admin, ap.ID, true)
+	if err != nil || decided.Status != "executed" {
+		t.Fatalf("expected admin approval to delete site, got %+v err=%v", decided, err)
+	}
+	if _, err := orch.GetSiteDetail(ctx, "docs"); !service.IsNotFound(err) {
+		t.Fatalf("expected docs site to be deleted")
+	}
+}

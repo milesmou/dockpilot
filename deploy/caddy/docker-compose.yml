@@ -1,0 +1,27 @@
+services:
+  caddy:
+    image: caddy:2.9-alpine
+    container_name: dockpilot-caddy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - /srv/dockpilot/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - /srv/dockpilot/caddy/sites:/etc/caddy/sites:ro
+      - /srv/dockpilot/caddy/logs:/var/log/caddy
+      - /srv/dockpilot/www:/srv/www:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - dockpilot_net
+
+volumes:
+  caddy_data:
+  caddy_config:
+
+networks:
+  dockpilot_net:
+    name: dockpilot_net
+    driver: bridge

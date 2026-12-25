@@ -1,0 +1,16 @@
+{
+	log {
+		output file /var/log/caddy/access.log {
+			roll_size 20mb
+			roll_keep 5
+		}
+		format json
+	}
+}
+
+# Optional: Expose DockPilot panel itself with automatic HTTPS
+# panel.api.example.com {
+# 	reverse_proxy host.docker.internal:8090
+# }
+
+import /etc/caddy/sites/*.caddy
