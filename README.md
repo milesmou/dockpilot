@@ -35,9 +35,43 @@ go run ./cmd/dockpilot --runtime mock --data-dir ./devdata --base-domain api.exa
 # Default Dev Admin Token: printed on startup (or set DOCKPILOT_ADMIN_TOKEN)
 ```
 
-## Production Linux Deployment
+## Production Linux One-Click Install（宝塔 / 1Panel 同款一键安装）
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and `deploy/` for single-binary cross-compilation (`GOOS=linux GOARCH=amd64`), `systemd` unit file, and `caddy/docker-compose.yml`.
+支持 Ubuntu / Debian / CentOS / Rocky / Alma（`amd64` & `arm64`），自动检测并走国内源安装 Docker、写入大陆镜像加速源、拉起 Caddy 自动 HTTPS 容器、配置 systemd 开机自启并安装 `dpctl` 管理命令。
+
+### 方式 1：公开 Release 一键安装（推送 `v0.1.0` tag 后自动生成 Release）
+```bash
+curl -fsSL https://ghfast.top/https://raw.githubusercontent.com/milesmou/dockpilot/main/install.sh | sudo bash
+```
+
+### 方式 2：私有仓库一键安装（携带 GitHub Token）
+```bash
+export GITHUB_TOKEN="ghp_你的Token"
+curl -fsSL -H "Authorization: Bearer ${GITHUB_TOKEN}" \
+  https://api.github.com/repos/milesmou/dockpilot/contents/install.sh \
+  -H "Accept: application/vnd.github.raw" | sudo -E bash
+```
+
+### 方式 3：本地二进制 / 阿里云 OSS 直链安装（不依赖 GitHub 网络）
+```bash
+# 本地上传 dist/dockpilot-linux-amd64 和 install.sh 到服务器后执行：
+sudo bash install.sh --local-bin ./dockpilot-linux-amd64
+
+# 或者放到自己的阿里云 OSS / R2 直链：
+sudo bash install.sh --binary-url https://your-bucket.oss-cn-hangzhou.aliyuncs.com/dockpilot-linux-amd64
+```
+
+### 安装后宿主机快捷命令（`dpctl`，对标 `1pctl` / `bt`）
+```bash
+dpctl info                  # 查看面板地址、AdminToken、AgentToken、MCP 端点
+dpctl status                # 查看 DockPilot 与 Caddy 状态
+dpctl restart               # 重启 DockPilot 与 Caddy
+dpctl logs                  # 实时查看日志
+dpctl reset-token admin     # 重置管理员或 agent 令牌
+dpctl uninstall             # 卸载程序（默认保留 /srv/dockpilot 业务数据）
+```
+
+> 更多架构细节见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
 
 ## Connect an AI Agent (MCP)
 
